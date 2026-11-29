@@ -25129,3 +25129,30 @@ messages.getByConversationMessageId.
 4. Интегрировано в messagesGetHistory И messagesGetHistoryWithProfiles.
 
 Файл: VKApiClient.kt.
+
+## 2026-11-29 — Ручной порядок диалогов через drag-handle (без зависимости от API VK)
+
+## Задача (пользователь)
+- В разделе «Сообщения» диалоги можно поднимать/опускать свободно, НЕЗАВИСИМО от порядка из API VK.
+- Контекстное меню диалога должно работать корректно (не конфликтовать с drag).
+- Предложено: область-кнопка (drag-handle) на карточке, при удержании которой меню НЕ появляется и можно двигать диалог.
+
+## Что уже было
+- Локальный порядок без API: localPinnedOrder (s.imPinnedDialogs) + localUnpinnedOrder (s.imUnpinnedOrder),
+  персист в SovaPrefs/DataStore, реактивная сортировка (pinned наверх, unpinned — в кастомном порядке или дата DESC).
+- Drag&drop через detectDragGesturesAfterLongPress на ВСЕЙ карточке — конфликтовал с контекстным меню
+  (long press + движение = drag, long press без движения = меню; нестабильно).
+- Иконка DragHandle была импортирована, но не использовалась (убран в #DRAG-CARD).
+
+## Изменения (MessagesScreen.kt)
+- Drag-жест ПЕРЕНЕСЁН с карточки на handle: убрали pointerInput с Card.
+- Добавлен видимый drag-handle (иконка ⋮⋮, Icons.Filled.DragHandle) справа у КАЖДОЙ карточки
+  (Box 44x44dp, combinedClickable(onClick={}, onLongClick={}) перехватывает тап/long press,
+  чтобы НЕ открывать меню карточки; поверх — detectDragGesturesAfterLongPress).
+- Контекстное меню осталось на long press по остальной части карточки — конфликт устранён.
+- Swap-логика сохранена: pinned — onDragSwap, unpinned — onDragSwapUnpinned (инициализация
+  localUnpinnedOrder при первом drag, персист через setImUnpinnedOrder).
+
+## Примечания
+- Порядок хранения полностью локальный (SovaPrefs), не зависит от messages.getConversations.
+- Сборка не запускалась (пользователь собирает сам). Бэкап: backups/2026-11-29_im-drag-handle/

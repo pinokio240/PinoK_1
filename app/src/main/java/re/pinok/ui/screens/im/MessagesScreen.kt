@@ -7,8 +7,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.awaitPointerEvent
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.animateItem
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -2340,6 +2339,11 @@ private fun ChatCard(
     )
 
     Card(modifier = Modifier
+        // #DRAG-CARD-HANDLE (2026-11-29): animateItem — плавное раздвигание
+        // соседних карточек при reorder (LazyColumn items с key=peer.id).
+        // Когда тянешь диалог вверх — нижние плавно опускаются под него;
+        // вниз — верхние поднимаются над ним (классический drag&drop reorder).
+        .animateItem()
         .fillMaxWidth()
         .zIndex(if (isDragging) 1f else 0f)
         .graphicsLayer {
@@ -2349,11 +2353,10 @@ private fun ChatCard(
             alpha = dragAlpha
         }
         .shadow(elevation = elevation.dp, shape = RoundedCornerShape(0.dp))
-        // #DRAG-CARD v4 (2026-11-24): combinedClickable ПЕРВЫМ (inner),
-        // detectDragGesturesAfterLongPress ПОСЛЕ (outer → получает события ПЕРВЫМ).
-        // detectDragGesturesAfterLongPress НЕ поглощает DOWN → combinedClickable
-        // видит короткий тап и long press. При long press + движение →
-        // onDragStart закрывает меню и поднимает карточку.
+        // #DRAG-CARD-HANDLE (2026-11-29): drag-жест ПЕРЕНЕСЁН с карточки на
+        // handle (иконка ⋮⋮ справа) — long press по карточке больше не
+        // конфликтует с контекстным меню: меню открывается по long press,
+        // drag — только через удержание handle.
         .combinedClickable(
             onClick = {
                 if (hasUnread) onMarkAsRead(chat.peer.id, lastMsgId)
@@ -2362,51 +2365,8 @@ private fun ChatCard(
             onLongClick = {
                 if (showListActions || isArchived) showContextMenu = true
             },
-        )
-        .pointerInput(chat.peer.id, pinnedIndex, unpinnedIndex) {
-            detectDragGesturesAfterLongPress(
-                onDragStart = {
-                    // Drag начался (long press + движение) → закрываем меню,
-                    // поднимаем карточку.
-                    showContextMenu = false
-                    isDragging = true
-                    localDragOffsetY = 0f
-                },
-                onDragEnd = {
-                    isDragging = false
-                    localDragOffsetY = 0f
-                },
-                onDragCancel = {
-                    isDragging = false
-                    localDragOffsetY = 0f
-                },
-                onDrag = { change, dragAmount ->
-                    change.consume()
-                    localDragOffsetY += dragAmount.y
-                    val threshold = cardHeightPx * 0.6f
-                    if (isPinned) {
-                        if (localDragOffsetY <= -threshold && currentPinnedIndex > 0) {
-                            onDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
-                            localDragOffsetY += cardHeightPx
-                        } else if (localDragOffsetY >= threshold &&
-                            currentPinnedIndex < currentPinnedListSize - 1) {
-                            onDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
-                            localDragOffsetY -= cardHeightPx
-                        }
-                    } else {
-                        if (localDragOffsetY <= -threshold && currentUnpinnedIndex > 0) {
-                            onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
-                            localDragOffsetY += cardHeightPx
-                        } else if (localDragOffsetY >= threshold &&
-                            currentUnpinnedIndex < currentUnpinnedListSize - 1) {
-                            onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex + 1)
-                            localDragOffsetY -= cardHeightPx
-                        }
-                    }
-                },
-            )
-        },
-        colors = CardDefaults.cardColors(
+        ),
+    colors = CardDefaults.cardColors(
             containerColor = when {
                 isDragging -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
                 hasUnread -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
@@ -2417,8 +2377,8 @@ private fun ChatCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
         Box {
             Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                // #DRAG-CARD: drag handle убран — вся карточка перетаскивается
-                // при длинном нажатии + движении. Иконка-индикатор не нужна.
+                // #DRAG-CARD-HANDLE (2026-11-29): drag-handle (иконка ⋮⋮) справа —
+                // drag ТОЛЬКО через удержание handle, а не всей карточки.
                 // Fix #283: avatar обёрнут в Box(BottomEnd) чтобы поверх угла
                 // показать online-индикатор (зелёная точка) для 1-1 диалогов.
                 Box(contentAlignment = Alignment.BottomEnd) {
@@ -2564,6 +2524,82 @@ private fun ChatCard(
                             }
                         }
                     }
+                }
+                // #DRAG-CARD-HANDLE (2026-11-29): видимый drag-handle (иконка ⋮⋮)
+                // справа у КАЖДОЙ карточки. Держим его — перетаскиваем диалог
+                // вверх/вниз (swap при пересечении порога). Long press по handle
+                // НЕ открывает контекстное меню (это отдельная область) — меню
+                // открывается long press по остальной части карточки.
+                Spacer(modifier = Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(44.dp)
+                        // #DRAG-CARD-HANDLE (2026-11-29): дочерний combinedClickable
+                        // перехватывает и тап, и long press на области handle — иначе
+                        // long press по handle открывал бы контекстное меню карточки
+                        // (родительский combinedClickable охватывает всю карточку).
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = {},
+                        )
+                        .pointerInput(chat.peer.id) {
+                            // #DRAG-CARD-HANDLE (2026-11-29): ключ ТОЛЬКО chat.peer.id —
+                            // pinnedIndex/unpinnedIndex в ключе приводили к пересозданию
+                            // pointerInput при ПЕРВОМ ЖЕ свапе (индекс менялся) → жест
+                            // отменялся (onDragCancel), карточка «отрывалась», но дальше
+                            // не двигалась. Индексы читаются через rememberUpdatedState
+                            // (currentPinnedIndex/currentUnpinnedIndex) — жёст видит
+                            // свежие значения без пересоздания.
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    showContextMenu = false
+                                    isDragging = true
+                                    localDragOffsetY = 0f
+                                },
+                                onDragEnd = {
+                                    isDragging = false
+                                    localDragOffsetY = 0f
+                                },
+                                onDragCancel = {
+                                    isDragging = false
+                                    localDragOffsetY = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    localDragOffsetY += dragAmount.y
+                                    val threshold = cardHeightPx * 0.6f
+                                    if (isPinned) {
+                                        if (localDragOffsetY <= -threshold && currentPinnedIndex > 0) {
+                                            onDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
+                                            localDragOffsetY += cardHeightPx
+                                        } else if (localDragOffsetY >= threshold &&
+                                            currentPinnedIndex < currentPinnedListSize - 1) {
+                                            onDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
+                                            localDragOffsetY -= cardHeightPx
+                                        }
+                                    } else {
+                                        if (localDragOffsetY <= -threshold && currentUnpinnedIndex > 0) {
+                                            onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
+                                            localDragOffsetY += cardHeightPx
+                                        } else if (localDragOffsetY >= threshold &&
+                                            currentUnpinnedIndex < currentUnpinnedListSize - 1) {
+                                            onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex + 1)
+                                            localDragOffsetY -= cardHeightPx
+                                        }
+                                    }
+                                },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DragHandle,
+                        contentDescription = "Перетащить диалог",
+                        modifier = Modifier.size(22.dp),
+                        tint = if (isDragging) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline,
+                    )
                 }
             }
             // Fix #274: расширенное DropdownMenu — Закрепить/Открепить, Заглушить,
