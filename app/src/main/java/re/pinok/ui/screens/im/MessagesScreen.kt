@@ -3,8 +3,12 @@ package re.pinok.ui.screens.im
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.awaitPointerEvent
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -2345,67 +2349,86 @@ private fun ChatCard(
             alpha = dragAlpha
         }
         .shadow(elevation = elevation.dp, shape = RoundedCornerShape(0.dp))
-        // #DRAG-CARD (2026-11-24): ЕДИНЫЙ gesture handler на всей карточке.
-        // - Короткий тап → onClick (открыть чат)
-        // - Длинное нажатие → haptic + готовность к drag (isDragging=true)
-        // - Движение после long press → перетаскивание (swap)
-        // - Отпускание без движения после long press → context menu
-        // - Отпускание с движением → drag end
-        // Раньше detectTapGestures.onLongPress срабатывал ДО drag → меню
-        // открывалось раньше чем пользователь успевал перетащить.
-        .combinedClickable(
-            onClick = {
-                if (hasUnread) onMarkAsRead(chat.peer.id, lastMsgId)
-                onClick()
-            },
-            onLongClick = {
-                // Long press → открываем menu. Если пользователь начнёт
-                // двигать — onDragStart закроет menu и начнёт drag.
-                if (showListActions || isArchived) showContextMenu = true
-            },
-        )
+        // #DRAG-CARD (2026-11-24): ЕДИНЫЙ ручной gesture handler.
+        // combinedClickable и detectDragGesturesAfterLongPress КОНФЛИКТУЮТ —
+        // combinedClickable поглощает long press → drag не срабатывает.
+        // Решение: один pointerInput с awaitEachGesture, ручное определение:
+        //   - короткий тап (< ViewConfiguration.longPressTimeout) → onClick
+        //   - длинное нажатие + движение → drag (swap)
+        //   - длинное нажатие без движения → context menu
         .pointerInput(chat.peer.id, pinnedIndex, unpinnedIndex) {
-            detectDragGesturesAfterLongPress(
-                onDragStart = {
-                    // Drag начался (long press + движение) → закрываем menu,
-                    // карточка «поднимается» для перетаскивания.
-                    showContextMenu = false
-                    isDragging = true
-                    localDragOffsetY = 0f
-                },
-                onDragEnd = {
-                    isDragging = false
-                    localDragOffsetY = 0f
-                },
-                onDragCancel = {
-                    isDragging = false
-                    localDragOffsetY = 0f
-                },
-                onDrag = { change, dragAmount ->
-                    change.consume()
-                    localDragOffsetY += dragAmount.y
-                    val threshold = cardHeightPx * 0.6f
-                    if (isPinned) {
-                        if (localDragOffsetY <= -threshold && currentPinnedIndex > 0) {
-                            onDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
-                            localDragOffsetY += cardHeightPx
-                        } else if (localDragOffsetY >= threshold &&
-                            currentPinnedIndex < currentPinnedListSize - 1) {
-                            onDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
-                            localDragOffsetY -= cardHeightPx
+            // #DRAG-CARD: long press timeout из Android ViewConfiguration (дефолт ~400мс).
+            val longPressTimeout = android.view.ViewConfiguration.getLongPressTimeout().toLong()
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                down.consume()
+                val downTime = System.currentTimeMillis()
+                var dragStarted = false
+                var totalDragY = 0f
+                localDragOffsetY = 0f
+                var longPressFired = false
+
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull() ?: break
+                    if (!change.pressed) {
+                        // Палец отпущен
+                        val duration = System.currentTimeMillis() - downTime
+                        if (!dragStarted && !longPressFired && duration < longPressTimeout) {
+                            // Короткий тап → открыть чат
+                            if (hasUnread) onMarkAsRead(chat.peer.id, lastMsgId)
+                            onClick()
+                        } else if (!dragStarted && longPressFired) {
+                            // Long press без drag → context menu
+                            if (showListActions || isArchived) showContextMenu = true
                         }
-                    } else {
-                        if (localDragOffsetY <= -threshold && currentUnpinnedIndex > 0) {
-                            onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
-                            localDragOffsetY += cardHeightPx
-                        } else if (localDragOffsetY >= threshold &&
-                            currentUnpinnedIndex < currentUnpinnedListSize - 1) {
-                            onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex + 1)
-                            localDragOffsetY -= cardHeightPx
+                        isDragging = false
+                        localDragOffsetY = 0f
+                        break
+                    }
+                    // Проверяем long press timeout
+                    val elapsed = System.currentTimeMillis() - downTime
+                    if (!longPressFired && elapsed >= longPressTimeout) {
+                        longPressFired = true
+                    }
+                    // Если long press достигнут и есть движение → start drag
+                    if (longPressFired && !dragStarted) {
+                        val moved = change.positionChange().y
+                        if (kotlin.math.abs(moved) > 4f) {
+                            dragStarted = true
+                            showContextMenu = false
+                            isDragging = true
                         }
                     }
-                },
-            )
+                    if (dragStarted) {
+                        change.consume()
+                        totalDragY += change.positionChange().y
+                        localDragOffsetY = totalDragY
+                        val threshold = cardHeightPx * 0.6f
+                        if (isPinned) {
+                            if (totalDragY <= -threshold && currentPinnedIndex > 0) {
+                                onDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
+                                totalDragY += cardHeightPx
+                                localDragOffsetY = totalDragY
+                            } else if (totalDragY >= threshold && currentPinnedIndex < currentPinnedListSize - 1) {
+                                onDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
+                                totalDragY -= cardHeightPx
+                                localDragOffsetY = totalDragY
+                            }
+                        } else {
+                            if (totalDragY <= -threshold && currentUnpinnedIndex > 0) {
+                                onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
+                                totalDragY += cardHeightPx
+                                localDragOffsetY = totalDragY
+                            } else if (totalDragY >= threshold && currentUnpinnedIndex < currentUnpinnedListSize - 1) {
+                                onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex + 1)
+                                totalDragY -= cardHeightPx
+                                localDragOffsetY = totalDragY
+                            }
+                        }
+                    }
+                }
+            }
         },
         colors = CardDefaults.cardColors(
             containerColor = when {
