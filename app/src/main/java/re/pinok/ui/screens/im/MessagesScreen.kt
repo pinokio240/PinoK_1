@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.animateItem
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -1726,6 +1725,11 @@ fun MessagesScreen(
                     items(filteredChats, key = { it.peer.id }) { chat ->
                         val ctx = LocalContext.current
                         val isPinned = isPinnedChat(chat)
+                        // #DRAG-CARD-HANDLE (2026-11-29): animateItem — плавное
+                        // раздвигание соседних карточек при reorder (LazyColumn
+                        // items с key=peer.id). Receiver LazyItemScope доступен
+                        // здесь (внутри items), поэтому Box(Modifier.animateItem()).
+                        Box(modifier = Modifier.animateItem()) {
                         // Fix #274: ищем позицию этого чата среди pinned (для drag-swap).
                         // #PIN-ALL-TABS (2026-11-24): drag-handle на ВСЕХ вкладках
                         // (не только 0) — pinned-сортировка теперь везде.
@@ -2151,6 +2155,7 @@ fun MessagesScreen(
                                 AppLog.d("MessagesScreen", "unpinned drag swap: $fromId ↔ $toId (idx $fromIdx ↔ $toIdx)")
                             },
                         )
+                        } // конец Box(Modifier.animateItem())
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).padding(horizontal = 16.dp)
                             .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)))
                     }
@@ -2339,11 +2344,6 @@ private fun ChatCard(
     )
 
     Card(modifier = Modifier
-        // #DRAG-CARD-HANDLE (2026-11-29): animateItem — плавное раздвигание
-        // соседних карточек при reorder (LazyColumn items с key=peer.id).
-        // Когда тянешь диалог вверх — нижние плавно опускаются под него;
-        // вниз — верхние поднимаются над ним (классический drag&drop reorder).
-        .animateItem()
         .fillMaxWidth()
         .zIndex(if (isDragging) 1f else 0f)
         .graphicsLayer {
