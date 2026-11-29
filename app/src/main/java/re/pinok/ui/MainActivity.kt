@@ -2348,6 +2348,10 @@ class MainActivity : ComponentActivity() {
             "owner=${intent.getLongExtra(re.pinok.realtime.VkUrlDeepLinker.EXTRA_OWNER_ID, -1L)} " +
             "item=${intent.getLongExtra(re.pinok.realtime.VkUrlDeepLinker.EXTRA_ITEM_ID, -1L)} " +
             "peer=${intent.getLongExtra(re.pinok.realtime.MessageNotifier.EXTRA_PEER_ID, -1L)}")
+        // #NOTIFY-PIP (2026-11-24): если видео сейчас играет в fullscreen —
+        // отмечаем что VideoPlayerScreen.onDispose должен запустить PiP вместо
+        // release. Deep-link ниже навигирует на чат/пост, видео переходит в PiP.
+        re.pinok.service.VideoPlaybackBus.triggerPipOnNavigate()
         handleOAuthIntent(intent)
         handleShareIntent(intent)
         handleOpenChatIntent(intent)

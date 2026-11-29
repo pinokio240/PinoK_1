@@ -65,6 +65,24 @@ object VideoPlaybackBus {
     @Volatile
     internal var screenAttached: Boolean = false
 
+    /** #NOTIFY-PIP (2026-11-24): флаг — deep-link (push-тап) пришёл пока видео
+     *  играло в fullscreen. VideoPlayerScreen.onDispose проверяет флаг и вместо
+     *  release запускает VideoPipActivity (PiP). Сбрасывается после обработки. */
+    @Volatile
+    var pendingPipOnNavigate: Boolean = false
+
+    /** #NOTIFY-PIP: URL/title/ownerId/videoId текущего видео — для запуска PiP
+     *  из onDispose (когда VideoPlayerScope недоступен). Обновляется при
+     *  onPlayerReady и setVideoMeta. */
+    @Volatile
+    internal var videoUrl: String = ""
+    @Volatile
+    internal var ownerId: Long = 0L
+    @Volatile
+    internal var videoId: Long = 0L
+    @Volatile
+    internal var playbackRate: Float = 1.0f
+
     /** Application context (НЕ activity) — для интентов сервиса. */
     @Volatile
     private var appContext: Context? = null
@@ -130,6 +148,32 @@ object VideoPlaybackBus {
      */
     fun markScreenAttached() {
         screenAttached = true
+    }
+
+    /** #NOTIFY-PIP: сохранить метаданные видео для запуска PiP из onDispose. */
+    fun setVideoMeta(url: String, title: String, ownerId: Long, videoId: Long, rate: Float) {
+        videoUrl = url
+        mediaTitle = title
+        this.ownerId = ownerId
+        this.videoId = videoId
+        playbackRate = rate
+    }
+
+    /** #NOTIFY-PIP: deep-link пришёл — отметить что VideoPlayerScreen.onDispose
+     *  должен запустить VideoPipActivity вместо release. */
+    fun triggerPipOnNavigate() {
+        val p = playerRef
+        if (p != null && p.isPlaying && !re.pinok.ui.videoplayer.VideoPipActivity.isActive) {
+            pendingPipOnNavigate = true
+            AppLog.i("VideoPlaybackBus", "#NOTIFY-PIP: pendingPipOnNavigate=true (video playing, deep-link received)")
+        }
+    }
+
+    /** #NOTIFY-PIP: consumes and clears the flag. Returns true if PiP should be launched. */
+    fun consumePipOnNavigate(): Boolean {
+        val v = pendingPipOnNavigate
+        pendingPipOnNavigate = false
+        return v
     }
 
     fun onBackgrounded(context: Context) {

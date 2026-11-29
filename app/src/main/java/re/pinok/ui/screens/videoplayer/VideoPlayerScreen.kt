@@ -1754,6 +1754,18 @@ fun VideoPlayerScreen(
             if (resolvedVideo.title.isBlank()) "Видео" else resolvedVideo.title,
             videoPosKey,
         )
+        // #NOTIFY-PIP: сохраняем метаданные для запуска PiP из onDispose
+        // (когда deep-link навигирует прочь — VideoPlayerScope недоступен).
+        val pipUrl = url
+        if (pipUrl != null) {
+            VideoPlaybackBus.setVideoMeta(
+                pipUrl,
+                if (resolvedVideo.title.isBlank()) "Видео" else resolvedVideo.title,
+                resolvedVideo.ownerId,
+                resolvedVideo.id,
+                playbackRate,
+            )
+        }
         while (true) {
             if (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING) {
                 currentPositionMs = exoPlayer.currentPosition.toFloat()
@@ -1920,7 +1932,45 @@ fun VideoPlayerScreen(
             // onBackgrounded → через 160 мс dispose → ExoPlayer Release → сервис
             // умер), плеер ЖИВЁТ: звук продолжается, сервис держит MediaSession
             // и уведомление; при возврате remember переиспользует инстанс.
-            if (app.isAnyActivityForeground()) {
+            //
+            // #NOTIFY-PIP (2026-11-24): если deep-link (push-тап) пришёл пока видео
+            // играло в fullscreen — запускаем VideoPipActivity (PiP) вместо release.
+            // Видео переходит в PiP окно, пользователь переходит к сообщению.
+            if (VideoPlaybackBus.consumePipOnNavigate() && app.isAnyActivityForeground()) {
+                val p = exoPlayer
+                val pipUrl = VideoPlaybackBus.videoUrl
+                if (p != null && p.isPlaying && pipUrl.isNotBlank()) {
+                    p.playWhenReady = false
+                    val act = context as? android.app.Activity
+                    if (act != null) {
+                        try {
+                            act.startActivity(
+                                re.pinok.ui.videoplayer.VideoPipActivity.intent(
+                                    act,
+                                    pipUrl,
+                                    VideoPlaybackBus.mediaTitle,
+                                    p.currentPosition,
+                                    VideoPlaybackBus.ownerId,
+                                    VideoPlaybackBus.videoId,
+                                    VideoPlaybackBus.playbackRate,
+                                )
+                            )
+                            AppLog.i(TAG, "#NOTIFY-PIP: launched VideoPipActivity from onDispose (deep-link navigation)")
+                        } catch (e: Exception) {
+                            AppLog.w(TAG, "#NOTIFY-PIP: failed to launch PiP: ${e.message}")
+                            // Fallback: release normally
+                            VideoPlaybackBus.onPlayerReleased()
+                            if (exoPlayer != null) exoPlayer.release()
+                        }
+                    } else {
+                        VideoPlaybackBus.onPlayerReleased()
+                        if (exoPlayer != null) exoPlayer.release()
+                    }
+                } else {
+                    VideoPlaybackBus.onPlayerReleased()
+                    if (exoPlayer != null) exoPlayer.release()
+                }
+            } else if (app.isAnyActivityForeground()) {
                 // W30-2 #VIDEO-BACKGROUND (контракт §2.4): плеер релизится —
                 // сначала отцепляем MediaSession/сервис (stopSelf + release session),
                 // затем release самого инстанса.

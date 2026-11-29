@@ -104,6 +104,10 @@ object MessageNotifier {
             val nm = nmService as NotificationManager
 
             // Базовый канал сообщений: sound + heads-up + вибрация + light.
+            // #VIBRATE-FIX (2026-11-24): явный vibration pattern — без него
+            // enableVibration(true) на некоторых OEM (Xiaomi/三星/Huawei) НЕ
+            // вибрирует в режиме «вибрация» (silent+vibrate). pattern задаёт
+            // ритм: 0мс старт, 200мс вибро, 200пауза, 200вибро.
             val channel = NotificationChannel(
                 CHANNEL_MESSAGES,
                 CHANNEL_NAME,
@@ -111,6 +115,7 @@ object MessageNotifier {
             ).apply {
                 description = "Уведомления о новых сообщениях"
                 enableVibration(true)
+                vibrationPattern = longArrayOf(0, 200, 200, 200)
                 enableLights(true)
             }
             nm.createNotificationChannel(channel)
@@ -141,6 +146,7 @@ object MessageNotifier {
             ).apply {
                 description = "Личные сообщения — обход режима «Не беспокоить» (всегда со звуком и всплывающим баннером)"
                 enableVibration(true)
+                vibrationPattern = longArrayOf(0, 300, 200, 300)
                 enableLights(true)
                 setBypassDnd(true)
             }
@@ -156,6 +162,7 @@ object MessageNotifier {
             ).apply {
                 description = "Всплывающие уведомления от сообществ (звук + вибрация)"
                 enableVibration(true)
+                vibrationPattern = longArrayOf(0, 150, 100, 150)
                 enableLights(true)
             }
             nm.createNotificationChannel(communitiesChannel)

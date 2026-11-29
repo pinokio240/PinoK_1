@@ -377,6 +377,18 @@ class VideoPipActivity : ComponentActivity() {
             // оверлеем других приложений в трее) — увеличенный буфер под сеть.
             .setLoadControl(VideoPlayerConfig.defaultLoadControl())
             .build()
+        // #PIP-AUDIO-BG (2026-11-24): AudioAttributes + handleAudioFocus —
+        // без этого аудио PiP останавливается при выключенном экране или когда
+        // другое приложение перехватывает фокус. USAGE_MEDIA + CONTENT_TYPE_MOVIE
+        // — система трактует как медиа-воспроизведение, продолжает в фоне.
+        exo.setAudioAttributes(
+            androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            /* handleAudioFocus = */ true,
+        )
+        exo.setHandleAudioBecomingNoisy(true)
         exo.setMediaItem(mediaItemBuilder.build())
         exo.prepare()
         exo.seekTo(position)
