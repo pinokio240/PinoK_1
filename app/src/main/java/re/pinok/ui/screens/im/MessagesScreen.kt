@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -2313,6 +2314,9 @@ private fun ChatCard(
     // Без этого после swap gesture продолжал бы использовать старый индекс.
     val currentPinnedIndex by androidx.compose.runtime.rememberUpdatedState(pinnedIndex)
     val currentPinnedListSize by androidx.compose.runtime.rememberUpdatedState(pinnedPeerIdsInOrder.size)
+    // #DRAG-CARD: unpinned rememberUpdatedState — в composable scope (не в pointerInput).
+    val currentUnpinnedIndex by androidx.compose.runtime.rememberUpdatedState(unpinnedIndex)
+    val currentUnpinnedListSize by androidx.compose.runtime.rememberUpdatedState(unpinnedPeerIdsInOrder.size)
 
     // Fix #274: анимация elevation + scale для dragging-карточки.
     val elevation by animateFloatAsState(
@@ -2362,8 +2366,6 @@ private fun ChatCard(
             )
         }
         .pointerInput(chat.peer.id, pinnedIndex, unpinnedIndex) {
-            val currentUnpinnedIndex by androidx.compose.runtime.rememberUpdatedState(unpinnedIndex)
-            val currentUnpinnedListSize by androidx.compose.runtime.rememberUpdatedState(unpinnedPeerIdsInOrder.size)
             detectDragGesturesAfterLongPress(
                 onDragStart = {
                     isDragging = true
