@@ -443,6 +443,8 @@ fun MessagesScreen(
     // (isChannel) не закрепляются (пункт меню скрыт, pinned-сортировка их
     // игнорирует).
     val localPinnedOrder: List<Long> = s.imPinnedDialogs
+    // #PIN-ALL-TABS (2026-11-24): кастомный порядок незакреплённых — для drag&drop.
+    val localUnpinnedOrder: List<Long> = s.imUnpinnedOrder
 
     // #CHANNEL-NET: каналы/«Запросы», дозагруженные ПОСЛЕ основного getConversations
     // (legacy getConversations отдаёт не все каналы — #MODERN-SYNC-CURSOR; «Запросы»
@@ -924,29 +926,26 @@ fun MessagesScreen(
                     chat.peer.title?.contains(q, ignoreCase = true) == true
                 }
             }
-            // Fix #392 #IM-LOCAL-PIN: закреплённые наверху — ТОЛЬКО на вкладке 0
-            // («Диалоги» в legacy-режиме / «Все» в режиме папок). На вкладках
-            // «Каналы»/«Непрочитанные» и в папках порядок прежний (дата последнего
-            // сообщения DESC, стабильная сортировка): закреплённые там не всплывают.
+            // Fix #392 #IM-LOCAL-PIN + #PIN-ALL-TABS (2026-11-24): закреплённые
+            // наверху — на ВСЕХ вкладках кроме «Непрочитанные». Раньше только
+            // вкладка 0 («Диалоги»). Теперь «Чаты» и «Каналы» тоже поддерживают
+            // закрепление и drag&drop (и локальный и серверный pin).
             //  - Pinned = peer.id в localPinnedOrder (локальный закреп, source of
-            //    truth — s.imPinnedDialogs) ИЛИ серверное закрепление
-            //    (sortId.majorId > 0 / important), НО только для не-каналов
-            //    (закреп — фича вкладки «Диалоги», каналы не закрепляются).
-            //  - Внутри pinned: В ПОРЯДКЕ ЗАКРЕПЛЕНИЯ (localPinnedOrder) — позиция
-            //    фиксирована порядком в prefs, новые сообщения её НЕ двигают;
-            //    остальные серверно-pinned (не в localPinnedOrder) — по majorId DESC.
-            //  - Дальше — все остальные в прежнем порядке (дата DESC).
-            val pinnedFirst = activeTab == 0
+            //    truth — s.imPinnedDialogs) ИЛИ серверное закрепление.
+            //  - Внутри pinned: В ПОРЯДКЕ ЗАКРЕПЛЕНИЯ (localPinnedOrder).
+            //  - Дальше — все остальные в порядке даты DESC.
+            val pinnedFirst = activeTab != unreadTabIndex
             val isServerPinned: (Chat) -> Boolean = { c ->
                 val sid = c.sortId
                 (sid != null && sid.isPinned()) || c.important == true
             }
             if (pinnedFirst) {
+                // #PIN-ALL-TABS: каналы тоже участвуют в закреплении.
                 val pinned = result.filter {
-                    !it.isChannel && (it.peer.id in localPinnedOrder || isServerPinned(it))
+                    it.peer.id in localPinnedOrder || isServerPinned(it)
                 }
                 val unpinned = result.filterNot {
-                    !it.isChannel && (it.peer.id in localPinnedOrder || isServerPinned(it))
+                    it.peer.id in localPinnedOrder || isServerPinned(it)
                 }
                 val pinnedSorted = buildList {
                     // Закреплённые — В ПОРЯДКЕ ЗАКРЕПЛЕНИЯ (порядок из prefs).
@@ -961,9 +960,18 @@ fun MessagesScreen(
                         if (sid != null) sid.majorId else 0L
                     }.forEach { add(it) }
                 }
-                val unpinnedSorted = unpinned.sortedByDescending { c ->
-                    val lm = c.lastMessage
-                    if (lm != null) lm.date else 0L
+                // #PIN-ALL-TABS (2026-11-24): unpinned — В ПОРЯДКЕ localUnpinnedOrder
+                // (drag&drop), затем остальные по дате DESC.
+                val unpinnedSorted = buildList {
+                    localUnpinnedOrder.forEach { peerId ->
+                        val match = unpinned.firstOrNull { it.peer.id == peerId }
+                        if (match != null) add(match)
+                    }
+                    val remaining = unpinned.filterNot { it.peer.id in localUnpinnedOrder }
+                    remaining.sortedByDescending { c ->
+                        val lm = c.lastMessage
+                        if (lm != null) lm.date else 0L
+                    }.forEach { add(it) }
                 }
                 pinnedSorted + unpinnedSorted
             } else {
@@ -1710,11 +1718,16 @@ fun MessagesScreen(
                         val ctx = LocalContext.current
                         val isPinned = isPinnedChat(chat)
                         // Fix #274: ищем позицию этого чата среди pinned (для drag-swap).
-                        // Fix #392 #IM-LOCAL-PIN: drag-handle только на вкладке 0 — там,
-                        // где действует pinned-сортировка; на прочих вкладках список
-                        // показан в порядке даты, и перестановка закрепа была бы невидима.
-                        val pinnedIndex = if (isPinned && activeTab == 0) {
+                        // #PIN-ALL-TABS (2026-11-24): drag-handle на ВСЕХ вкладках
+                        // (не только 0) — pinned-сортировка теперь везде.
+                        // + unpinnedIndex для свободного перетаскивания незакреплённых.
+                        val pinnedIndex = if (isPinned) {
                             pinnedPeerIdsInOrder.indexOf(chat.peer.id)
+                        } else {
+                            -1
+                        }
+                        val unpinnedIndex = if (!isPinned) {
+                            localUnpinnedOrder.indexOf(chat.peer.id)
                         } else {
                             -1
                         }
@@ -2090,6 +2103,27 @@ fun MessagesScreen(
                             // (передаём в ChatCard для расчёта порогов swap).
                             pinnedPeerIdsInOrder = pinnedPeerIdsInOrder,
                             pinnedIndex = pinnedIndex,
+                            // #PIN-ALL-TABS: unpinned drag&drop — swap в localUnpinnedOrder.
+                            unpinnedPeerIdsInOrder = localUnpinnedOrder,
+                            unpinnedIndex = unpinnedIndex,
+                            onDragSwapUnpinned = { fromIdx, toIdx ->
+                                if (fromIdx < 0 || toIdx < 0) return@ChatCard
+                                if (fromIdx == toIdx) return@ChatCard
+                                val unpinnedList = localUnpinnedOrder.toMutableList()
+                                if (fromIdx !in unpinnedList.indices) return@ChatCard
+                                if (toIdx !in unpinnedList.indices) return@ChatCard
+                                val tmp = unpinnedList[fromIdx]
+                                unpinnedList[fromIdx] = unpinnedList[toIdx]
+                                unpinnedList[toIdx] = tmp
+                                scope.launch {
+                                    try {
+                                        app.prefs.setImUnpinnedOrder(unpinnedList)
+                                    } catch (e: Exception) {
+                                        AppLog.w("MessagesScreen", "#PIN-ALL-TABS: failed to persist unpinned reorder: ${e.message}")
+                                    }
+                                }
+                                AppLog.d("MessagesScreen", "unpinned drag swap: idx $fromIdx ↔ $toIdx")
+                            },
                         )
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).padding(horizontal = 16.dp)
                             .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)))
@@ -2179,6 +2213,11 @@ private fun ChatCard(
     onDragSwap: (fromIdx: Int, toIdx: Int) -> Unit = { _, _ -> },
     pinnedPeerIdsInOrder: List<Long> = emptyList(),
     pinnedIndex: Int = -1,
+    // #PIN-ALL-TABS (2026-11-24): unpinned drag&drop — свободное перетаскивание
+    // незакреплённых карточек (даже при наличии закреплённых).
+    unpinnedPeerIdsInOrder: List<Long> = emptyList(),
+    unpinnedIndex: Int = -1,
+    onDragSwapUnpinned: (fromIdx: Int, toIdx: Int) -> Unit = { _, _ -> },
 ) {
     val title = chat.peer.title ?: "Диалог ${chat.peer.localId}"
     val photo = chat.peer.photo
@@ -2305,10 +2344,12 @@ private fun ChatCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
         Box {
             Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                // Fix #274: drag handle виден только у закреплённых чатов.
-                // Long-press на handle начинает перетаскивание (не конфликтует с
-                // combinedClickable на Card, т.к. handle — отдельный элемент).
-                if (isPinned && pinnedIndex >= 0) {
+                // Fix #274 + #PIN-ALL-TABS (2026-11-24): drag handle виден у ВСЕХ
+                // чатов (pinned + unpinned). Pinned — swap в imPinnedOrder,
+                // unpinned — swap в imUnpinnedOrder.
+                if ((isPinned && pinnedIndex >= 0) || (!isPinned && unpinnedIndex >= 0)) {
+                    val currentUnpinnedIndex by androidx.compose.runtime.rememberUpdatedState(unpinnedIndex)
+                    val currentUnpinnedListSize by androidx.compose.runtime.rememberUpdatedState(unpinnedPeerIdsInOrder.size)
                     Icon(
                         imageVector = Icons.Filled.DragHandle,
                         contentDescription = "Перетащить",
@@ -2332,27 +2373,31 @@ private fun ChatCard(
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         localDragOffsetY += dragAmount.y
-                                        // Fix #274: определяем целевой индекс для swap.
-                                        // Если |localDragOffsetY| > threshold, вызываем
-                                        // onDragSwap и корректируем offset (компенсируем
-                                        // высоту карточки, чтобы продолжить drag плавно).
                                         val threshold = cardHeightPx * 0.6f
-                                        if (localDragOffsetY <= -threshold && currentPinnedIndex > 0) {
-                                            // Тащим вверх → swap с предыдущим.
-                                            onDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
-                                            // После swap позиция карточки в списке сместилась на 1 вверх,
-                                            // поэтому добавляем cardHeightPx к offset (компенсация).
-                                            localDragOffsetY += cardHeightPx
-                                        } else if (localDragOffsetY >= threshold &&
-                                            currentPinnedIndex < currentPinnedListSize - 1) {
-                                            // Тащим вниз → swap со следующим.
-                                            onDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
-                                            localDragOffsetY -= cardHeightPx
+                                        if (isPinned) {
+                                            // Pinned drag — swap в imPinnedOrder.
+                                            if (localDragOffsetY <= -threshold && currentPinnedIndex > 0) {
+                                                onDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
+                                                localDragOffsetY += cardHeightPx
+                                            } else if (localDragOffsetY >= threshold &&
+                                                currentPinnedIndex < currentPinnedListSize - 1) {
+                                                onDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
+                                                localDragOffsetY -= cardHeightPx
+                                            }
+                                        } else {
+                                            // #PIN-ALL-TABS: unpinned drag — swap в imUnpinnedOrder.
+                                            if (localDragOffsetY <= -threshold && currentUnpinnedIndex > 0) {
+                                                onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
+                                                localDragOffsetY += cardHeightPx
+                                            } else if (localDragOffsetY >= threshold &&
+                                                currentUnpinnedIndex < currentUnpinnedListSize - 1) {
+                                                onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex + 1)
+                                                localDragOffsetY -= cardHeightPx
+                                            }
                                         }
                                     },
                                 )
-                            },
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                            }
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                 }
@@ -2509,11 +2554,11 @@ private fun ChatCard(
                 expanded = showContextMenu,
                 onDismissRequest = { showContextMenu = false },
             ) {
-                // Fix #274 + Fix #392 #IM-LOCAL-PIN: Закрепить/Открепить диалог.
-                // Скрывается вне основного списка (архив/поиск — showListActions=false,
-                // см. KDoc параметра) и для каналов (закреп — фича вкладки «Диалоги»:
-                // isChannel → пункта нет, долгий тап не закрепляет).
-                if (showListActions && !chat.isChannel) {
+                // Fix #274 + Fix #392 #IM-LOCAL-PIN + #PIN-ALL-TABS (2026-11-24):
+                // Закрепить/Открепить — для ВСЕХ типов (диалоги, чаты, каналы).
+                // Раньше каналы были исключены — теперь локальный закреп работает
+                // везде (плюс серверный channels.pin для каналов — отдельный пункт ниже).
+                if (showListActions) {
                 DropdownMenuItem(
                     text = { Text(if (isPinned) "Открепить диалог" else "Закрепить диалог") },
                     leadingIcon = {

@@ -295,6 +295,9 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
             // как source of truth UI — одноразовая миграция:
             // migrateLegacyPinnedDialogsIfNeeded().
             imPinnedDialogs    = parseImPinnedDialogs(p[Keys.IM_PINNED_DIALOGS] ?: ""),
+            // #PIN-ALL-TABS (2026-11-24): кастомный порядок НЕзакреплённых диалогов
+            // для свободного перетаскивания (drag&drop непиннутых карточек).
+            imUnpinnedOrder    = parseImPinnedDialogs(p[Keys.IM_UNPINNED_ORDER] ?: ""),
             // #IM-CHANNEL-FIX (56-b-5): кэш «уведомления канала включены» — CSV peer_id.
             // Каналы в VK молчат по умолчанию (снапшот 55: апселл «Включить уведомления»);
             // пуш-конвейер (SovaApp) не может получить флаг канала через
@@ -854,6 +857,9 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
     suspend fun setArchivedConvsData(v: String)          = put(Keys.ARCHIVED_CONVS_DATA, v)
     /** Fix #392 #IM-LOCAL-PIN: персист порядка закреплённых диалогов (List<Long> → JSON, атомарный put). */
     suspend fun setImPinnedDialogs(peerIds: List<Long>)  = put(Keys.IM_PINNED_DIALOGS, imPinnedGson.toJson(peerIds))
+
+    // #PIN-ALL-TABS (2026-11-24): кастомный порядок незакреплённых диалогов.
+    suspend fun setImUnpinnedOrder(peerIds: List<Long>) = put(Keys.IM_UNPINNED_ORDER, imPinnedGson.toJson(peerIds))
 
     // ─── #IM-CHANNEL-FIX (56-b-5): кэш «уведомления канала включены» ───
     // Source of truth — ключ Keys.CHANNEL_NOTIF_ENABLED (CSV peer_id каналов,
@@ -1719,6 +1725,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val archivedConvsData: String,
         /** Fix #392 #IM-LOCAL-PIN: peer_id локально закреплённых диалогов в ПОРЯДКЕ ЗАКРЕПЛЕНИЯ (0-й — верх списка; уже распарсен из JSON). Дефолт обязателен: FeedScreen:234 строит dummy-Snapshot named-параметрами (класс бага Fix #276/#356 — без дефолта компиляция падает). */
         val imPinnedDialogs: List<Long> = emptyList(),
+        // #PIN-ALL-TABS: кастомный порядок незакреплённых — для drag&drop.
+        val imUnpinnedOrder: List<Long> = emptyList(),
         /** #IM-CHANNEL-FIX (56-b-5): peer_id каналов с ЯВНО включёнными уведомлениями (уже распарсен из CSV). Дефолт обязателен: конструкторы Snapshot строятся named-параметрами (класс бага Fix #276/#356). */
         val channelNotifEnabledIds: Set<Long> = emptySet(),
         /** P3.7: bubble-less дизайн — flat layout (без Card/bubble), default false. */
@@ -2300,6 +2308,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         // Fix #392 #IM-LOCAL-PIN: локальный закреп диалогов (JSON array of peer_id в порядке
         // закрепления; "" = ключ ещё не создавался, "[]" = список сознательно пуст).
         val IM_PINNED_DIALOGS     = stringPreferencesKey("im_pinned_dialogs")
+        // #PIN-ALL-TABS (2026-11-24): порядок незакреплённых диалогов (drag&drop).
+        val IM_UNPINNED_ORDER    = stringPreferencesKey("im_unpinned_order")
         // #IM-CHANNEL-FIX (56-b-5): кэш «уведомления канала включены» (CSV peer_id;
         // "" = ключ не создавался → все каналы молчат по умолчанию, как в VK web).
         val CHANNEL_NOTIF_ENABLED = stringPreferencesKey("channel_notif_enabled")
