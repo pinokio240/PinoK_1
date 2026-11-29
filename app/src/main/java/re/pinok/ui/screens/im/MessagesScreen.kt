@@ -2341,20 +2341,70 @@ private fun ChatCard(
             alpha = dragAlpha
         }
         .shadow(elevation = elevation.dp, shape = RoundedCornerShape(0.dp))
-        .combinedClickable(
-            onClick = {
-                // Тап по чату → открываем экран диалога (#43).
-                // Если есть непрочитанные — заодно помечаем прочитанными (DNR мод
-                // проверяется внутри messagesMarkAsRead).
-                if (hasUnread) onMarkAsRead(chat.peer.id, lastMsgId)
-                onClick()
-            },
-            onLongClick = {
-                // Fix #355/356: в результатах поиска меню нет (действия не
-                // подключены) — long-press не открывает пустой DropdownMenu.
-                if (showListActions || isArchived) showContextMenu = true
-            },
-        ),
+        // #DRAG-CARD (2026-11-24): короткий тап → onClick. Длинное нажатие без
+        // движения → context menu (detectTapGestures.onLongPress). Длинное
+        // нажатие + движение → перетаскивание (detectDragGesturesAfterLongPress
+        // на ВСЕЙ карточке, не только на handle иконке).
+        // detectDragGesturesAfterLongPress ПОСЛЕ detectTapGestures — при drag
+        // жест поглощается drag-детектором, onLongPress не срабатывает → меню
+        // НЕ открывается. Без движения — onLongPress открывает меню.
+        .pointerInput(chat.peer.id) {
+            detectTapGestures(
+                onTap = {
+                    // Короткий тап → открываем экран диалога.
+                    if (hasUnread) onMarkAsRead(chat.peer.id, lastMsgId)
+                    onClick()
+                },
+                onLongPress = {
+                    // Длинное нажатие без движения → context menu.
+                    if (showListActions || isArchived) showContextMenu = true
+                },
+            )
+        }
+        .pointerInput(chat.peer.id, pinnedIndex, unpinnedIndex) {
+            val currentUnpinnedIndex by androidx.compose.runtime.rememberUpdatedState(unpinnedIndex)
+            val currentUnpinnedListSize by androidx.compose.runtime.rememberUpdatedState(unpinnedPeerIdsInOrder.size)
+            detectDragGesturesAfterLongPress(
+                onDragStart = {
+                    isDragging = true
+                    localDragOffsetY = 0f
+                },
+                onDragEnd = {
+                    isDragging = false
+                    localDragOffsetY = 0f
+                },
+                onDragCancel = {
+                    isDragging = false
+                    localDragOffsetY = 0f
+                },
+                onDrag = { change, dragAmount ->
+                    change.consume()
+                    localDragOffsetY += dragAmount.y
+                    val threshold = cardHeightPx * 0.6f
+                    if (isPinned) {
+                        // Pinned drag — swap в imPinnedOrder.
+                        if (localDragOffsetY <= -threshold && currentPinnedIndex > 0) {
+                            onDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
+                            localDragOffsetY += cardHeightPx
+                        } else if (localDragOffsetY >= threshold &&
+                            currentPinnedIndex < currentPinnedListSize - 1) {
+                            onDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
+                            localDragOffsetY -= cardHeightPx
+                        }
+                    } else {
+                        // #PIN-ALL-TABS: unpinned drag — swap в imUnpinnedOrder.
+                        if (localDragOffsetY <= -threshold && currentUnpinnedIndex > 0) {
+                            onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
+                            localDragOffsetY += cardHeightPx
+                        } else if (localDragOffsetY >= threshold &&
+                            currentUnpinnedIndex < currentUnpinnedListSize - 1) {
+                            onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex + 1)
+                            localDragOffsetY -= cardHeightPx
+                        }
+                    }
+                },
+            )
+        },
         colors = CardDefaults.cardColors(
             containerColor = when {
                 isDragging -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
@@ -2366,64 +2416,8 @@ private fun ChatCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
         Box {
             Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                // Fix #274 + #PIN-ALL-TABS (2026-11-24): drag handle виден у ВСЕХ
-                // чатов (pinned + unpinned). Долгое удержание на handle → перетаскивание.
-                // Pinned — swap в imPinnedOrder, unpinned — swap в imUnpinnedOrder
-                // (инициализируется из видимого списка при первом drag).
-                if (isPinned && pinnedIndex >= 0 || !isPinned) {
-                    val currentUnpinnedIndex by androidx.compose.runtime.rememberUpdatedState(unpinnedIndex)
-                    val currentUnpinnedListSize by androidx.compose.runtime.rememberUpdatedState(unpinnedPeerIdsInOrder.size)
-                    Icon(
-                        imageVector = Icons.Filled.DragHandle,
-                        contentDescription = "Перетащить",
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .pointerInput(chat.peer.id) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        isDragging = true
-                                        localDragOffsetY = 0f
-                                    },
-                                    onDragEnd = {
-                                        isDragging = false
-                                        localDragOffsetY = 0f
-                                    },
-                                    onDragCancel = {
-                                        isDragging = false
-                                        localDragOffsetY = 0f
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        localDragOffsetY += dragAmount.y
-                                        val threshold = cardHeightPx * 0.6f
-                                        if (isPinned) {
-                                            // Pinned drag — swap в imPinnedOrder.
-                                            if (localDragOffsetY <= -threshold && currentPinnedIndex > 0) {
-                                                onDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
-                                                localDragOffsetY += cardHeightPx
-                                            } else if (localDragOffsetY >= threshold &&
-                                                currentPinnedIndex < currentPinnedListSize - 1) {
-                                                onDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
-                                                localDragOffsetY -= cardHeightPx
-                                            }
-                                        } else {
-                                            // #PIN-ALL-TABS: unpinned drag — swap в imUnpinnedOrder.
-                                            if (localDragOffsetY <= -threshold && currentUnpinnedIndex > 0) {
-                                                onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
-                                                localDragOffsetY += cardHeightPx
-                                            } else if (localDragOffsetY >= threshold &&
-                                                currentUnpinnedIndex < currentUnpinnedListSize - 1) {
-                                                onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex + 1)
-                                                localDragOffsetY -= cardHeightPx
-                                            }
-                                        }
-                                    },
-                                )
-                            }
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
+                // #DRAG-CARD: drag handle убран — вся карточка перетаскивается
+                // при длинном нажатии + движении. Иконка-индикатор не нужна.
                 // Fix #283: avatar обёрнут в Box(BottomEnd) чтобы поверх угла
                 // показать online-индикатор (зелёная точка) для 1-1 диалогов.
                 Box(contentAlignment = Alignment.BottomEnd) {
