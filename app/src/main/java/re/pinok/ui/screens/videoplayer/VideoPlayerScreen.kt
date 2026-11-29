@@ -1756,8 +1756,9 @@ fun VideoPlayerScreen(
         )
         // #NOTIFY-PIP: сохраняем метаданные для запуска PiP из onDispose
         // (когда deep-link навигирует прочь — VideoPlayerScope недоступен).
-        val pipUrl = url
-        if (pipUrl != null) {
+        // URL берём из ExoPlayer's currentMediaItem (val url из line 1243 вне scope).
+        val pipUrl = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
+        if (!pipUrl.isNullOrBlank()) {
             VideoPlaybackBus.setVideoMeta(
                 pipUrl,
                 if (resolvedVideo.title.isBlank()) "Видео" else resolvedVideo.title,
