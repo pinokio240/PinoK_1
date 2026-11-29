@@ -1961,11 +1961,11 @@ fun VideoPlayerScreen(
                             AppLog.w(TAG, "#NOTIFY-PIP: failed to launch PiP: ${e.message}")
                             // Fallback: release normally
                             VideoPlaybackBus.onPlayerReleased()
-                            if (exoPlayer != null) exoPlayer.release()
+                            exoPlayer?.release()
                         }
                     } else {
                         VideoPlaybackBus.onPlayerReleased()
-                        if (exoPlayer != null) exoPlayer.release()
+                        exoPlayer?.release()
                     }
                 } else {
                     VideoPlaybackBus.onPlayerReleased()
