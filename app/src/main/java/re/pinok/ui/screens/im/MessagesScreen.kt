@@ -1684,6 +1684,11 @@ fun MessagesScreen(
                         .map { it.peer.id }
                         .toHashSet()
                     val pinnedPeerIdsInOrder: List<Long> = localPinnedOrder.filter { it in visibleDialogIds }
+                    // #PIN-ALL-TABS: видимый список НЕзакреплённых peerId в порядке
+                    // отображения — для drag&drop индекса непиннутых карточек.
+                    val unpinnedVisibleIds: List<Long> = filteredChats
+                        .filter { !isPinnedChat(it) }
+                        .map { it.peer.id }
                     // #FAVE-SELF-CHAT: pinned строка «Избранное» (не из filteredChats).
                     if (favoritesChat != null) {
                         item(key = "favorites_$myUserId") {
@@ -1726,8 +1731,12 @@ fun MessagesScreen(
                         } else {
                             -1
                         }
+                        // #PIN-ALL-TABS: unpinnedIndex — позиция в видимом списке
+                        // непиннутых (не в localUnpinnedOrder, который может быть пуст).
+                        // drag handle виден у ВСЕХ непиннутых, даже если они ещё не в
+                        // кастомном порядке — swap инициализирует порядок при первом drag.
                         val unpinnedIndex = if (!isPinned) {
-                            localUnpinnedOrder.indexOf(chat.peer.id)
+                            unpinnedVisibleIds.indexOf(chat.peer.id)
                         } else {
                             -1
                         }
@@ -2104,25 +2113,38 @@ fun MessagesScreen(
                             pinnedPeerIdsInOrder = pinnedPeerIdsInOrder,
                             pinnedIndex = pinnedIndex,
                             // #PIN-ALL-TABS: unpinned drag&drop — swap в localUnpinnedOrder.
-                            unpinnedPeerIdsInOrder = localUnpinnedOrder,
+                            // unpinnedPeerIdsInOrder = видимый список (для размера/порогов).
+                            // onDragSwapUnpinned: если localUnpinnedOrder пуст — инициализируем
+                            // из видимого списка, затем swap.
+                            unpinnedPeerIdsInOrder = unpinnedVisibleIds,
                             unpinnedIndex = unpinnedIndex,
                             onDragSwapUnpinned = { fromIdx, toIdx ->
                                 if (fromIdx < 0 || toIdx < 0) return@ChatCard
                                 if (fromIdx == toIdx) return@ChatCard
-                                val unpinnedList = localUnpinnedOrder.toMutableList()
-                                if (fromIdx !in unpinnedList.indices) return@ChatCard
-                                if (toIdx !in unpinnedList.indices) return@ChatCard
-                                val tmp = unpinnedList[fromIdx]
-                                unpinnedList[fromIdx] = unpinnedList[toIdx]
-                                unpinnedList[toIdx] = tmp
+                                if (fromIdx !in unpinnedVisibleIds.indices) return@ChatCard
+                                if (toIdx !in unpinnedVisibleIds.indices) return@ChatCard
+                                // Базовый порядок: localUnpinnedOrder если он покрывает
+                                // видимый список, иначе — видимый список (первый drag
+                                // инициализирует кастомный порядок).
+                                val base = if (localUnpinnedOrder.containsAll(unpinnedVisibleIds)) {
+                                    localUnpinnedOrder.filter { it in unpinnedVisibleIds.toSet() }
+                                } else {
+                                    unpinnedVisibleIds
+                                }
+                                val fromId = base[fromIdx]
+                                val toId = base[toIdx]
+                                val newOrder = base.toMutableList()
+                                val tmp = newOrder[fromIdx]
+                                newOrder[fromIdx] = newOrder[toIdx]
+                                newOrder[toIdx] = tmp
                                 scope.launch {
                                     try {
-                                        app.prefs.setImUnpinnedOrder(unpinnedList)
+                                        app.prefs.setImUnpinnedOrder(newOrder)
                                     } catch (e: Exception) {
                                         AppLog.w("MessagesScreen", "#PIN-ALL-TABS: failed to persist unpinned reorder: ${e.message}")
                                     }
                                 }
-                                AppLog.d("MessagesScreen", "unpinned drag swap: idx $fromIdx ↔ $toIdx")
+                                AppLog.d("MessagesScreen", "unpinned drag swap: $fromId ↔ $toId (idx $fromIdx ↔ $toIdx)")
                             },
                         )
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).padding(horizontal = 16.dp)
@@ -2345,9 +2367,10 @@ private fun ChatCard(
         Box {
             Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 // Fix #274 + #PIN-ALL-TABS (2026-11-24): drag handle виден у ВСЕХ
-                // чатов (pinned + unpinned). Pinned — swap в imPinnedOrder,
-                // unpinned — swap в imUnpinnedOrder.
-                if ((isPinned && pinnedIndex >= 0) || (!isPinned && unpinnedIndex >= 0)) {
+                // чатов (pinned + unpinned). Долгое удержание на handle → перетаскивание.
+                // Pinned — swap в imPinnedOrder, unpinned — swap в imUnpinnedOrder
+                // (инициализируется из видимого списка при первом drag).
+                if (isPinned && pinnedIndex >= 0 || !isPinned) {
                     val currentUnpinnedIndex by androidx.compose.runtime.rememberUpdatedState(unpinnedIndex)
                     val currentUnpinnedListSize by androidx.compose.runtime.rememberUpdatedState(unpinnedPeerIdsInOrder.size)
                     Icon(
