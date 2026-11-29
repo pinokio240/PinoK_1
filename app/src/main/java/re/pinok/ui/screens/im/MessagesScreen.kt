@@ -2345,29 +2345,31 @@ private fun ChatCard(
             alpha = dragAlpha
         }
         .shadow(elevation = elevation.dp, shape = RoundedCornerShape(0.dp))
-        // #DRAG-CARD (2026-11-24): короткий тап → onClick. Длинное нажатие без
-        // движения → context menu (detectTapGestures.onLongPress). Длинное
-        // нажатие + движение → перетаскивание (detectDragGesturesAfterLongPress
-        // на ВСЕЙ карточке, не только на handle иконке).
-        // detectDragGesturesAfterLongPress ПОСЛЕ detectTapGestures — при drag
-        // жест поглощается drag-детектором, onLongPress не срабатывает → меню
-        // НЕ открывается. Без движения — onLongPress открывает меню.
-        .pointerInput(chat.peer.id) {
-            detectTapGestures(
-                onTap = {
-                    // Короткий тап → открываем экран диалога.
-                    if (hasUnread) onMarkAsRead(chat.peer.id, lastMsgId)
-                    onClick()
-                },
-                onLongPress = {
-                    // Длинное нажатие без движения → context menu.
-                    if (showListActions || isArchived) showContextMenu = true
-                },
-            )
-        }
+        // #DRAG-CARD (2026-11-24): ЕДИНЫЙ gesture handler на всей карточке.
+        // - Короткий тап → onClick (открыть чат)
+        // - Длинное нажатие → haptic + готовность к drag (isDragging=true)
+        // - Движение после long press → перетаскивание (swap)
+        // - Отпускание без движения после long press → context menu
+        // - Отпускание с движением → drag end
+        // Раньше detectTapGestures.onLongPress срабатывал ДО drag → меню
+        // открывалось раньше чем пользователь успевал перетащить.
+        .combinedClickable(
+            onClick = {
+                if (hasUnread) onMarkAsRead(chat.peer.id, lastMsgId)
+                onClick()
+            },
+            onLongClick = {
+                // Long press → открываем menu. Если пользователь начнёт
+                // двигать — onDragStart закроет menu и начнёт drag.
+                if (showListActions || isArchived) showContextMenu = true
+            },
+        )
         .pointerInput(chat.peer.id, pinnedIndex, unpinnedIndex) {
             detectDragGesturesAfterLongPress(
                 onDragStart = {
+                    // Drag начался (long press + движение) → закрываем menu,
+                    // карточка «поднимается» для перетаскивания.
+                    showContextMenu = false
                     isDragging = true
                     localDragOffsetY = 0f
                 },
@@ -2384,7 +2386,6 @@ private fun ChatCard(
                     localDragOffsetY += dragAmount.y
                     val threshold = cardHeightPx * 0.6f
                     if (isPinned) {
-                        // Pinned drag — swap в imPinnedOrder.
                         if (localDragOffsetY <= -threshold && currentPinnedIndex > 0) {
                             onDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
                             localDragOffsetY += cardHeightPx
@@ -2394,7 +2395,6 @@ private fun ChatCard(
                             localDragOffsetY -= cardHeightPx
                         }
                     } else {
-                        // #PIN-ALL-TABS: unpinned drag — swap в imUnpinnedOrder.
                         if (localDragOffsetY <= -threshold && currentUnpinnedIndex > 0) {
                             onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
                             localDragOffsetY += cardHeightPx
