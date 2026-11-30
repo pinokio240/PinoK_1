@@ -2131,14 +2131,15 @@ fun MessagesScreen(
                                 if (fromIdx == toIdx) return@ChatCard
                                 if (fromIdx !in unpinnedVisibleIds.indices) return@ChatCard
                                 if (toIdx !in unpinnedVisibleIds.indices) return@ChatCard
-                                // Базовый порядок: localUnpinnedOrder если он покрывает
-                                // видимый список, иначе — видимый список (первый drag
-                                // инициализирует кастомный порядок).
-                                val base = if (localUnpinnedOrder.containsAll(unpinnedVisibleIds)) {
-                                    localUnpinnedOrder.filter { it in unpinnedVisibleIds.toSet() }
-                                } else {
-                                    unpinnedVisibleIds
-                                }
+                                // #REORDER-FIX (2026-11-30): base ВСЕГДА полный видимый
+                                // список unpinned (unpinnedVisibleIds), а НЕ только
+                                // localUnpinnedOrder. Раньше после первого свапа
+                                // localUnpinnedOrder содержал подмножество видимых —
+                                // base становился короче unpinnedVisibleIds, индексы
+                                // из drag-handle (по видимому списку) выходили за
+                                // его границы → fromIdx !in base.indices → return →
+                                // drag «не работал» дальше.
+                                val base = unpinnedVisibleIds
                                 val fromId = base[fromIdx]
                                 val toId = base[toIdx]
                                 val newOrder = base.toMutableList()
