@@ -590,6 +590,13 @@ fun FeedScreen(
             // обязан передавать initial-значение (тот же класс бага, что callsVideoRx).
             // Default false — как в SovaPrefs (контейнер «Музыка 2» выключен).
             music2Enabled = false,
+            // #MESSAGES2-TOGGLE (2026-12-01): messages2Enabled добавлен в Snapshot БЕЗ
+            // дефолта — initial-конструкция обязана передавать его (тот же класс бага,
+            // что callsEchoCancel выше). Default false — как в SovaPrefs (раздел скрыт).
+            messages2Enabled = false,
+            // #IM-FREE-REORDER (2026-12-01): imFreeReorder добавлен в Snapshot без
+            // дефолта — initial-конструкция обязана передавать его. Default false.
+            imFreeReorder = false,
             // #CALLS-AEC-TOGGLE: callsEchoCancel добавлен в Snapshot БЕЗ дефолта —
             // initial-конструкция обязана передавать его (тот же класс бага, что
             // Fix #100 / #110 / #189 / #monet-hybrid). Default true — как в SovaPrefs.

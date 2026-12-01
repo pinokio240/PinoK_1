@@ -42,6 +42,11 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
     // Dock
     object Feed          : Screen("feed",          "Лента",        Icons.Default.Dashboard)
     object Messages      : Screen("messages",      "Сообщения",    Icons.Default.Email)
+    // #MESSAGES2-TOGGLE (2026-12-01): дубль раздела «Сообщения» — «Сообщения 2».
+    // Тот же список диалогов, что и MessagesScreen; маршрут обособленный, чтобы
+    // разделы не конфликтовали в навстеке/подсветке. Пункт боковой панели виден
+    // только когда включён тумблер messages2Enabled (Настройки → Разработка).
+    object Messages2     : Screen("messages2",     "Сообщения 2",  Icons.Default.Email)
     object Music         : Screen("music",         "Музыка",       Icons.Default.LibraryMusic)
     // P0.32 #MUSIC2 (2026-10): новый контейнер «Музыка 2» — обособленный от старого.
     // Содержит все новые фичи: pull-to-refresh, 5 вкладок, визуализатор, битрейт,

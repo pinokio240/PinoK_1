@@ -52,6 +52,12 @@ object VideoDownloadManager {
     private const val TAG = "VideoDownloadManager"
     private const val DOWNLOAD_DIR = "video_downloads"
 
+    /** HLS-resume (2026-12-02, #VIDEO-DL-RESUME): sidecar-файл с числом уже
+     *  полностью записанных в `$key.hls.tmp` сегментов (init считается одним).
+     *  Позволяет продолжить прерванную загрузку длинного HLS-видео вместо
+     *  «старт с нуля». Удаляется при успешной сборке и при removeDownload. */
+    private const val HLS_DONE_SUFFIX = ".hls.done"
+
     // ─── DL-B (Wave 2): константы порта VK-Video-Downloader-4.js ───
 
     /** DASH (.mpd) содержит раздельные video/audio адаптации — без ремукса качается немое видео. */
@@ -561,6 +567,8 @@ object VideoDownloadManager {
         File(downloadDir, "$key.ts").delete()
         File(downloadDir, "$key.ts.tmp").delete()
         File(downloadDir, "$key.hls.tmp").delete()
+        // #VIDEO-DL-RESUME: при удалении видео слетает и sidecar HLS-прогресса.
+        deleteHlsDone(key)
         deleteMetadata(key)
 
         // #DOCFILE-SD: удалить .mp4 с SD-карты если активирован DocumentFile tree.
@@ -603,7 +611,8 @@ object VideoDownloadManager {
             downloadDir.listFiles()?.forEach { file ->
                 if (file.isFile && (file.name.endsWith(".mp4") || file.name.endsWith(".ts") ||
                         file.name.endsWith(".mp4.tmp") || file.name.endsWith(".ts.tmp") ||
-                        file.name.endsWith(".hls.tmp") || file.name.endsWith(".meta"))) {
+                        file.name.endsWith(".hls.tmp") || file.name.endsWith(".hls.done") ||
+                        file.name.endsWith(".meta"))) {
                     if (file.delete()) deletedInternal++
                 }
             }
@@ -730,6 +739,20 @@ object VideoDownloadManager {
     private fun updateState(key: String, state: DownloadState) {
         // #RACE-FIX (2026-08-03): atomic update.
         _downloads.update { current -> current + (key to state) }
+        // #VIDEO-DL-NOTIFY (2026-12-01): обновляем foreground-уведомление на каждом
+        // изменении состояния (прогресс/завершение/ошибка). Считаем активные загрузки
+        // и средний прогресс. Audit #40 (метод не вызывался → уведомление висело на 0%)
+        // закрыт по паттерну TrackDownloadManager→MusicDownloadService.updateProgress.
+        val current = _downloads.value.values
+        val active = current.filter { it.isInProgress }
+        if (active.isNotEmpty()) {
+            val avg = active.map { it.progress }.average().toInt().coerceIn(0, 100)
+            VideoDownloadService.updateProgress(appContext, active.size, avg)
+        } else {
+            // Нет активных — при завершении последней оставляем краткое «готово»;
+            // сервис будет остановлен в maybeStopForegroundService().
+            VideoDownloadService.updateProgress(appContext, 0, 100)
+        }
     }
 
     private fun removeState(key: String) {
@@ -1082,7 +1105,6 @@ object VideoDownloadManager {
             ownerId = ownerId,
         ))
         val tempFile = File(downloadDir, "$key.hls.tmp")
-        runCatching { tempFile.delete() } // HLS-resume не поддерживаем — старт с нуля
 
         // a) плейлист
         var plUrl = playlistUrl
@@ -1097,10 +1119,25 @@ object VideoDownloadManager {
         }
         if (playlist.segments.isEmpty()) throw RuntimeException("В плейлисте HLS нет сегментов")
 
+        // #VIDEO-DL-RESUME (2026-12-02): длинные HLS (5ч+, тысячи сегментов) на обрыве
+        // сети падали навсегда — temp удалялся, загрузка начиналась «с нуля» при
+        // следующей попытке, юзер видел «не скачивается длинное видео». Теперь temp
+        // НЕ удаляется, а количество записанных сегментов живёт в sidecar `$key.hls.done`;
+        // прерванная загрузка при следующем enqueue продолжается с места обрыва.
+        // Перестраховка: sidecar доверяем только если temp-файл реально есть (иначе
+        // могли бы пропустить сегменты, которых в файле нет).
+        val resumeDone = if (tempFile.exists()) loadHlsDone(key) else 0
+
+        // Single-file (fMP4 одним Range) — уже умеет Range-resume внутри downloadRangeToFile
+        // через `existing` байты tempFile. done-счётчик не нужен (нет попищегментной записи).
         if (playlist.isSingleFile && playlist.initSegment != null) {
+            if (resumeDone > 0) {
+                // Sidecar мог остаться от прежней сборки этого же файла — stale.
+                deleteHlsDone(key)
+            }
             downloadHlsSingleFile(key, videoId, ownerId, title, playlist, tempFile)
         } else {
-            downloadHlsSegments(key, videoId, ownerId, title, playlist, tempFile)
+            downloadHlsSegments(key, videoId, ownerId, title, playlist, tempFile, resumeDone)
         }
     }
 
@@ -1201,19 +1238,34 @@ object VideoDownloadManager {
         title: String,
         playlist: HlsDownloadSupport.HlsPlaylist,
         tempFile: File,
+        // #VIDEO-DL-RESUME: сколько «единиц» (init=1 + каждый сегмент=1) уже цельно
+        // записано в tempFile при прошлой прерванной загрузке. 0 — старт с нуля.
+        resumeDone: Int = 0,
     ) {
         val init = playlist.initSegment
         val totalSegs = playlist.segments.size + (if (init != null) 1 else 0)
-        var done = 0
+        var done = resumeDone.coerceIn(0, totalSegs)
 
-        if (init != null) {
+        // Точка возобновления. Семантика `done` (число «единиц» = init(если есть)+каждый
+        // сегмент, уже цельно записанных в temp):
+        //  - если init есть в тек. плейлисте и done>0 → init записан (unit #0), осталось
+        //    скачать `done-1`-вый сегмент и далее;
+        //  - если init НЕТ и done>0 → записаны первые `done` сегментов.
+        val resumeInit = init != null && done > 0
+        val alreadySegs = if (resumeInit) (done - 1).coerceIn(0, playlist.segments.size)
+                          else if (done > 0) done.coerceIn(0, playlist.segments.size)
+                          else 0
+        if (init != null && !resumeInit) {
             val initRange = if (init.length > 0) "bytes=${init.offset}-${init.offset + init.length - 1}" else null
             appendSegmentToFile(init.url, initRange, tempFile)
+            saveHlsDone(key, 1)
             done++
             emitProgress(key, videoId, ownerId, title, done * 100 / totalSegs)
         }
 
-        for (seg in playlist.segments) {
+        val segmentsToFetch = playlist.segments.drop(alreadySegs)
+
+        for (seg in segmentsToFetch) {
             val range = if (seg.length > 0) {
                 val off = if (seg.offset >= 0) seg.offset else 0L
                 "bytes=$off-${off + seg.length - 1}"
@@ -1222,11 +1274,42 @@ object VideoDownloadManager {
             }
             appendSegmentToFile(seg.url, range, tempFile)
             done++
+            saveHlsDone(key, done)
             emitProgress(key, videoId, ownerId, title, done * 100 / totalSegs)
         }
 
         if (tempFile.length() == 0L) throw RuntimeException("Пустой результат сборки HLS")
+        deleteHlsDone(key)
         finalizeDownload(key, videoId, ownerId, title, tempFile, defaultExt = "mp4")
+    }
+
+    /** #VIDEO-DL-RESUME: сколько единиц сегментов записано в `$key.hls.tmp`. 0 = нет прогресса. */
+    private fun loadHlsDone(key: String): Int {
+        return try {
+            val f = File(downloadDir, "$key$HLS_DONE_SUFFIX")
+            if (!f.exists()) return 0
+            f.readText().trim().toIntOrNull() ?: 0
+        } catch (e: Exception) {
+            AppLog.w(TAG, "loadHlsDone failed for $key: ${e.message}")
+            0
+        }
+    }
+
+    /** #VIDEO-DL-RESUME: сохранить число записанных единиц (после каждого успешного сегмента). */
+    private fun saveHlsDone(key: String, done: Int) {
+        try {
+            File(downloadDir, "$key$HLS_DONE_SUFFIX").writeText(done.toString())
+        } catch (e: Exception) {
+            AppLog.w(TAG, "saveHlsDone failed for $key ($done): ${e.message}")
+        }
+    }
+
+    /** #VIDEO-DL-RESUME: удалить sidecar прогресса (успешная сборка / removeDownload). */
+    private fun deleteHlsDone(key: String) {
+        try {
+            val f = File(downloadDir, "$key$HLS_DONE_SUFFIX")
+            if (f.exists()) f.delete()
+        } catch (_: Exception) {}
     }
 
     /**

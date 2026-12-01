@@ -92,6 +92,10 @@ object PanelItems {
         PanelItem("equalizer", "Эквалайзер", Screen.Equalizer.icon, PanelAction.Route(Screen.Equalizer)),
         // P0.32: Музыка 2 — новый контейнер (pull-to-refresh, визуализатор, 5 вкладок).
         PanelItem("music2", "Музыка 2", Screen.Music2.icon, PanelAction.Route(Screen.Music2)),
+        // #MESSAGES2-TOGGLE (2026-12-01): дубль «Сообщения 2» — тот же список диалогов,
+        // что и «Мессенджер» (Screen.Messages2). Видимость пункта гейтится тумблером
+        // messages2Enabled (SovaNavHost visibleSidebarItems фильтрует by key "messages2").
+        PanelItem("messages2", "Сообщения 2", Screen.Messages2.icon, PanelAction.Route(Screen.Messages2)),
         PanelItem("bookmarks", "Закладки", Screen.Bookmarks.icon, PanelAction.Route(Screen.Bookmarks)),
         PanelItem("files", "Файлы", Screen.Documents.icon, PanelAction.Route(Screen.Documents)),
         PanelItem("search", "Поиск", Screen.Search.icon, PanelAction.Route(Screen.Search)),

@@ -298,6 +298,11 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
             // #PIN-ALL-TABS (2026-11-24): кастомный порядок НЕзакреплённых диалогов
             // для свободного перетаскивания (drag&drop непиннутых карточек).
             imUnpinnedOrder    = parseImPinnedDialogs(p[Keys.IM_UNPINNED_ORDER] ?: ""),
+            // #IM-FREE-REORDER (2026-12-01): тумблер «Свободное перемещение диалогов».
+            // false (default) = «заморожено»: порядок по дате (как VK), новые
+            // сообщения поднимают диалог наверх, drag-handle выключен.
+            // true = ручной порядок через drag&drop (localUnpinnedOrder/Pinned).
+            imFreeReorder      = p[Keys.IM_FREE_REORDER]                ?: false,
             // #IM-CHANNEL-FIX (56-b-5): кэш «уведомления канала включены» — CSV peer_id.
             // Каналы в VK молчат по умолчанию (снапшот 55: апселл «Включить уведомления»);
             // пуш-конвейер (SovaApp) не может получить флаг канала через
@@ -661,6 +666,10 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
             callsCallToken = p[Keys.CALLS_CALL_TOKEN] ?: "",
             callsVideoRx = p[Keys.CALLS_VIDEO_RX] ?: true,
             music2Enabled = p[Keys.MUSIC2_ENABLED] ?: false,
+            // #MESSAGES2-TOGGLE (2026-12-01): показ дубля раздела «Сообщения 2» в боковой
+            // панели (тот же список диалогов, что и MessagesScreen). Default false —
+            // раздел скрыт, пункт появляется только когда тумблер включён (в «Разработке»).
+            messages2Enabled = p[Keys.MESSAGES2_ENABLED] ?: false,
             // #SETTINGS-DEVTAB (2026-10-14): глобальный kill-switch звонков (default false).
             callsEnabled = p[Keys.CALLS_ENABLED] ?: false,
             // #AUTH2 (2026-10-17): «Авторизация 2» — альтернативный флоу входа (прямой HTTP).
@@ -860,6 +869,9 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
 
     // #PIN-ALL-TABS (2026-11-24): кастомный порядок незакреплённых диалогов.
     suspend fun setImUnpinnedOrder(peerIds: List<Long>) = put(Keys.IM_UNPINNED_ORDER, imPinnedGson.toJson(peerIds))
+
+    // #IM-FREE-REORDER (2026-12-01): тумблер «Свободное перемещение диалогов».
+    suspend fun setImFreeReorder(enabled: Boolean) = put(Keys.IM_FREE_REORDER, enabled)
 
     // ─── #IM-CHANNEL-FIX (56-b-5): кэш «уведомления канала включены» ───
     // Source of truth — ключ Keys.CHANNEL_NOTIF_ENABLED (CSV peer_id каналов,
@@ -1457,6 +1469,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
     /** #CALLS-VIDEO-RX (Этап 1): kill-switch приёма видео собеседника (default true). */
     suspend fun setCallsVideoRx(v: Boolean)            = put(Keys.CALLS_VIDEO_RX, v)
     suspend fun setMusic2Enabled(v: Boolean)           = put(Keys.MUSIC2_ENABLED, v)
+    /** #MESSAGES2-TOGGLE (2026-12-01): показ «Сообщения 2» в боковой панели (default false). */
+    suspend fun setMessages2Enabled(v: Boolean)        = put(Keys.MESSAGES2_ENABLED, v)
     // #SETTINGS-DEVTAB (2026-10-14): глобальный kill-switch звонков.
     suspend fun setCallsEnabled(v: Boolean)          = put(Keys.CALLS_ENABLED, v)
     /** #AUTH2: включить «Авторизацию 2» (альтернативный флоу входа, default false). */
@@ -1727,6 +1741,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val imPinnedDialogs: List<Long> = emptyList(),
         // #PIN-ALL-TABS: кастомный порядок незакреплённых — для drag&drop.
         val imUnpinnedOrder: List<Long> = emptyList(),
+        // #IM-FREE-REORDER (2026-12-01): тумблер «Свободное перемещение диалогов».
+        val imFreeReorder: Boolean = false,
         /** #IM-CHANNEL-FIX (56-b-5): peer_id каналов с ЯВНО включёнными уведомлениями (уже распарсен из CSV). Дефолт обязателен: конструкторы Snapshot строятся named-параметрами (класс бага Fix #276/#356). */
         val channelNotifEnabledIds: Set<Long> = emptySet(),
         /** P3.7: bubble-less дизайн — flat layout (без Card/bubble), default false. */
@@ -2086,6 +2102,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
          *  БЕЗ пересборки (fallback — прежнее поведение a=inactive). Default true. */
         val callsVideoRx: Boolean,
         val music2Enabled: Boolean,
+        /** #MESSAGES2-TOGGLE (2026-12-01): показ дубля «Сообщения 2» в боковой панели (default false). */
+        val messages2Enabled: Boolean,
         // #SETTINGS-DEVTAB (2026-10-14): глобальный kill-switch звонков (default false).
         val callsEnabled: Boolean,
         // #AUTH2 (2026-10-17): «Авторизация 2» — альтернативный флоу входа (прямой HTTP).
@@ -2310,6 +2328,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val IM_PINNED_DIALOGS     = stringPreferencesKey("im_pinned_dialogs")
         // #PIN-ALL-TABS (2026-11-24): порядок незакреплённых диалогов (drag&drop).
         val IM_UNPINNED_ORDER    = stringPreferencesKey("im_unpinned_order")
+        // #IM-FREE-REORDER (2026-12-01): тумблер «Свободное перемещение диалогов».
+        val IM_FREE_REORDER      = booleanPreferencesKey("im_free_reorder")
         // #IM-CHANNEL-FIX (56-b-5): кэш «уведомления канала включены» (CSV peer_id;
         // "" = ключ не создавался → все каналы молчат по умолчанию, как в VK web).
         val CHANNEL_NOTIF_ENABLED = stringPreferencesKey("channel_notif_enabled")
@@ -2545,6 +2565,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         /** #CALLS-VIDEO-RX (Этап 1): приём видео собеседника (kill-switch краша декодера). */
         val CALLS_VIDEO_RX          = booleanPreferencesKey("calls_video_rx")
         val MUSIC2_ENABLED          = booleanPreferencesKey("music2_enabled")
+        // #MESSAGES2-TOGGLE (2026-12-01): показ дубля «Сообщения 2» в боковой панели (default false).
+        val MESSAGES2_ENABLED       = booleanPreferencesKey("messages2_enabled")
         // #SETTINGS-DEVTAB (2026-10-14): глобальный kill-switch звонков. По умолчанию
         // ВЫКЛЮЧЕН (false). Когда выключен — весь функционал звонков скрыт (кнопки
         // аудио/видео в чатах, раздел «Звонки» в настройках/меню, incoming-оверлей).

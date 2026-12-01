@@ -762,6 +762,9 @@ fun SovaNavHost(
             Screen.Video.route, Screen.Profile.route, Screen.Friends.route,
             Screen.Groups.route, Screen.Photos.route, Screen.Search.route,
             Screen.Music2.route,
+            // #MESSAGES2-TOGGLE (2026-12-01): «Сообщения 2» — полноценный основной
+            // раздел (сохраняется как lastRoute), гейтится боковой панели тумблером.
+            Screen.Messages2.route,
             Screen.Bookmarks.route, Screen.Documents.route, Screen.Services.route,
             Screen.Settings.route, Screen.Clips.route,
         )
@@ -884,6 +887,10 @@ fun SovaNavHost(
         // :feature:calls, route "calls_history", см. containerNavEntries в
         // drawerContent). Без контейнера пункта нет, остальное живо.
         Screen.Clips,
+        // #MESSAGES2-TOGGLE (2026-12-01): «Сообщения 2» в drawerScreens — для корректного
+        // currentTitle lookup при открытом маршруте messages2 (пункт боковой панели,
+        // гейтится тумблером messages2Enabled через visibleSidebarItems).
+        Screen.Messages2,
         Screen.Services, Screen.Notifications, Screen.Settings, Screen.Logs,
         // #38: кнопка офлайн-менеджера в боковой панели — быстрый доступ к
         // скачанным аудио/видео без переключения в guest-режим. Маршрут
@@ -922,19 +929,25 @@ fun SovaNavHost(
     // Нормализованные списки PanelItem для рендера: порядок из prefs, скрытые убраны.
     // #MUSIC2-TOGGLE: если тумблер музыки 2 выключен — убираем пункт «music2» из меню.
     val music2Visible = prefsSnap?.music2Enabled == true
+    // #MESSAGES2-TOGGLE (2026-12-01): тумблер «Сообщения 2». Если выключен (default) —
+    // пункт «Сообщения 2» скрыт из боковой панели; на нижнюю панель не добавляется вовсе.
+    val messages2Visible = prefsSnap?.messages2Enabled == true
     // #SETTINGS-CALLS-TOGGLE (2026-10-14): глобальный kill-switch звонков.
     // Если выключен — прячем пункт «Звонки» из боковой панели (контейнерный
     // NavEntry "calls_history") и оверлей входящего звонка (см. ниже).
     val callsActive = prefsSnap?.callsEnabled == true
-    val visibleSidebarItems: List<PanelItem> = remember(sidebarOrderKeys, sidebarHiddenKeys, music2Visible) {
+    val visibleSidebarItems: List<PanelItem> = remember(sidebarOrderKeys, sidebarHiddenKeys, music2Visible, messages2Visible) {
         normalizePanelKeys(sidebarOrderKeys, PanelItems.all)
             .filter { it.key !in sidebarHiddenKeys }
             .filter { music2Visible || it.key != "music2" }
+            .filter { messages2Visible || it.key != "messages2" }
     }
     val visibleBottomItems: List<PanelItem> = remember(bottomOrderKeys, bottomHiddenKeys, music2Visible) {
         normalizePanelKeys(bottomOrderKeys, PanelItems.all)
             .filter { it.key !in bottomHiddenKeys }
             .filter { music2Visible || it.key != "music2" }
+            // #MESSAGES2-TOGGLE: «Сообщения 2» — строго боковая панель, на нижнюю не выводим.
+            .filter { it.key != "messages2" }
     }
     var showLogoutDialog by remember { mutableStateOf(false) }
     // Fix #370 #LOGOUT-HOLDER-CLEAR: обёртка над onLogout — ПЕРЕД сменой аккаунта
@@ -1847,6 +1860,25 @@ fun SovaNavHost(
                             AppLog.i("SovaNavHost",
                                 "#IM-CHANNEL-OPEN click: peerId=$clickPeerId isChannel=${chat.isChannel} " +
                                     "canWriteKnown=$clickCanWriteKnown title='$clickTitle'")
+                            nav.navigate(
+                                Screen.ChatDetail.buildRoute(clickPeerId, clickTitle, chat.peer.photo)
+                            )
+                        },
+                        onFoldersSettings = {
+                            nav.navigate(Screen.FoldersSettings.route)
+                        },
+                    )
+                }
+                // #MESSAGES2-TOGGLE (2026-12-01): дубль раздела «Сообщения» — «Сообщения 2».
+                // Переиспользуем тот же MessagesScreen (список диалогов идентичен основному
+                // разделу), но регистрируем под ОТДЕЛЬНЫМ маршрутом messages2: это даёт
+                // изолированный backstack и подсветку выбранного пункта боковой панели.
+                composable(Screen.Messages2.route) {
+                    MessagesScreen(
+                        onChatClick = { chat ->
+                            val clickPeerId = chat.peer.id
+                            val rawClickTitle = chat.peer.title
+                            val clickTitle = if (rawClickTitle != null) rawClickTitle else "Диалог"
                             nav.navigate(
                                 Screen.ChatDetail.buildRoute(clickPeerId, clickTitle, chat.peer.photo)
                             )

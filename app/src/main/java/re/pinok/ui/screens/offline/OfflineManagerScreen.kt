@@ -60,6 +60,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -187,6 +188,14 @@ fun OfflineManagerScreen(
     val completedVideo = remember(videoDownloads) {
         videoDownloads.values
             .filter { it.status == DownloadStatus.COMPLETED }
+            .toList()
+    }
+    // #VIDEO-DL-PROGRESS (2026-12-02): активные (QUEUED/DOWNLOADING) видео-загрузки.
+    // Подсвечиваются живой секцией на вкладке «Видео» (см. VideoOfflineTab.activeDownloads).
+    val activeVideoDownloads = remember(videoDownloads) {
+        videoDownloads.values
+            .filter { it.isInProgress }
+            .sortedBy { it.status == DownloadStatus.DOWNLOADING } // DOWNLOADING выше QUEUED
             .toList()
     }
     val completedStories = remember(storyDownloads) {
@@ -777,6 +786,7 @@ fun OfflineManagerScreen(
                     sort = videoSort,
                     onSortChange = { videoSort = it },
                     onPlayVideo = onPlayVideo,
+                    activeDownloads = activeVideoDownloads,
                 )
                 // Fix #100: таб «Истории» — story video кэш.
                 2 -> StoryOfflineTab(
@@ -1165,6 +1175,13 @@ private fun VideoOfflineTab(
     sort: OfflineSortState,
     onSortChange: (OfflineSortState) -> Unit,
     onPlayVideo: ((ownerId: Long, videoId: Long, title: String) -> Unit)?,
+    /**
+     * #VIDEO-DL-PROGRESS (2026-12-02): НЕзавершённые видео-загрузки (QUEUED/DOWNLOADING).
+     * Раньше вкладка «Видео» показывала только завершённые — активное скачивание
+     * было не видно вообще (прогресс был только в плеере). Теперь выводим их
+     * карточкой «Активные загрузки» с LinearProgressIndicator + процентами.
+     */
+    activeDownloads: List<re.pinok.data.model.DownloadState> = emptyList(),
 ) {
     // #NULL-EXPLICIT: захват nullable-параметра в локальный val для смарт-каста.
     val loaded = items
@@ -1191,6 +1208,63 @@ private fun VideoOfflineTab(
 
     // #39 C5: единый Column — SearchSortBar + (empty Box | LazyColumn) с weight(1f).
     Column(modifier = Modifier.fillMaxSize()) {
+        // #VIDEO-DL-PROGRESS (2026-12-02): живая секция активных видео-загрузок.
+        // Показывается над списком завершённых, когда VideoDownloadManager имеет
+        // QUEUED/DOWNLOADING состояния. Каждая загрузка — тонкая строка с названием,
+        // процентом и LinearProgressIndicator (данные из DownloadState.progress).
+        if (activeDownloads.isNotEmpty()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                    Text(
+                        text = "Активные загрузки",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    activeDownloads.forEach { ds ->
+                        val p = ds.progress.coerceIn(0, 100)
+                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = ds.title.ifBlank { "Видео #${ds.trackId}" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = if (ds.status == DownloadStatus.DOWNLOADING && p >= 0) "$p%"
+                                            else if (ds.status == DownloadStatus.DOWNLOADING) "…" else "в очереди",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            if (ds.status == DownloadStatus.DOWNLOADING && p > 0) {
+                                LinearProgressIndicator(
+                                    progress = { p / 100f },
+                                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         SearchSortBar(
             query = query,
             onQueryChange = onQueryChange,
@@ -1218,7 +1292,7 @@ private fun VideoOfflineTab(
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = if (allItems.isEmpty()) "Нет загруженных видео"
+                        text = if (allItems.isEmpty() && activeDownloads.isEmpty()) "Нет загруженных видео"
                                else "Ничего не найдено",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

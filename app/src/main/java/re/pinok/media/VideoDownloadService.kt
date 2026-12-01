@@ -46,6 +46,63 @@ class VideoDownloadService : Service() {
         fun stop(context: Context) {
             context.stopService(Intent(context, VideoDownloadService::class.java))
         }
+
+        /**
+         * #VIDEO-DL-NOTIFY (2026-12-01): Static update — можно вызывать из
+         * VideoDownloadManager без ссылки на instance сервиса. Постит/обновляет
+         * foreground-нотификацию с текущим прогрессом (паттерн MusicDownloadService,
+         * Fix #139 — закрывает Audit #40 «метод НЕ вызывается, прогресс 0%»).
+         *
+         * activeCount==0 → «Загрузка завершена» (кратко); activeCount>0 →
+         * «Загрузка видео: N» + progress-bar.
+         */
+        fun updateProgress(context: Context, activeCount: Int, progressPercent: Int) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            // Idempotent channel creation — safety net если сервис ещё не запущен
+            // (startForegroundService асинхронен, updateProgress может прийти раньше onCreate).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(NOTIFICATION_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    NOTIFICATION_CHANNEL_ID,
+                    context.getString(R.string.video_download_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = context.getString(R.string.video_download_channel_description)
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(channel)
+            }
+            try {
+                nm.notify(NOTIFICATION_ID, buildNotificationStatic(context, activeCount, progressPercent))
+            } catch (e: Exception) {
+                // На Android 13+ без POST_NOTIFICATIONS nm.notify молча падает.
+                AppLog.w(TAG, "updateProgress: nm.notify failed: ${e.message}")
+            }
+        }
+
+        private fun buildNotificationStatic(context: Context, activeCount: Int, progressPercent: Int): Notification {
+            val title = if (activeCount == 0) {
+                context.getString(R.string.video_download_notification_complete_title)
+            } else {
+                context.getString(R.string.video_download_notification_active_title, activeCount)
+            }
+
+            val contentIntent = Intent(context, MainActivity::class.java).let { intent ->
+                PendingIntent.getActivity(
+                    context, 0, intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            }
+
+            return NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle(title)
+                .setContentText(context.getString(R.string.video_download_notification_text, progressPercent))
+                .setProgress(100, progressPercent, progressPercent == 0 && activeCount > 0)
+                .setOngoing(activeCount > 0)
+                .setContentIntent(contentIntent)
+                .setOnlyAlertOnce(true)
+                .build()
+        }
     }
 
     override fun onCreate() {
@@ -79,41 +136,16 @@ class VideoDownloadService : Service() {
     }
 
     /**
-     * Обновить уведомление.
-     * Audit #40: метод НЕ вызывается из VideoDownloadManager — прогресс-уведомление
-     * не обновляется (остаётся в стартовом состоянии 0%/indeterminate).
-     * Для активации нужно: в VideoDownloadManager.downloadFile
-     * вызывать `VideoDownloadService.start(this)` + `serviceInstance.updateNotification(...)`.
-     * Пока это TODO (Sprint 5).
+     * Обновить уведомление (instance — делегирует в static updateProgress).
+     * #VIDEO-DL-NOTIFY (2026-12-01): Audio #40 закрыт — VideoDownloadManager
+     * вызывает static updateProgress на каждом прогрессе.
      */
     fun updateNotification(activeCount: Int, progressPercent: Int) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(NOTIFICATION_ID, buildNotification(activeCount, progressPercent))
+        updateProgress(this, activeCount, progressPercent)
     }
 
     private fun buildNotification(activeCount: Int, progressPercent: Int): Notification {
-        val title = if (activeCount == 0) {
-            getString(R.string.video_download_notification_complete_title)
-        } else {
-            getString(R.string.video_download_notification_active_title, activeCount)
-        }
-
-        val contentIntent = Intent(this, MainActivity::class.java).let { intent ->
-            PendingIntent.getActivity(
-                this, 0, intent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-        }
-
-        return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
-            .setContentText(getString(R.string.video_download_notification_text, progressPercent))
-            .setProgress(100, progressPercent, progressPercent == 0 && activeCount > 0)
-            .setOngoing(activeCount > 0)
-            .setContentIntent(contentIntent)
-            .setOnlyAlertOnce(true)
-            .build()
+        return buildNotificationStatic(this, activeCount, progressPercent)
     }
 
     private fun ensureChannel() {

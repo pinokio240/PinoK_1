@@ -448,6 +448,12 @@ fun MessagesScreen(
     val localPinnedOrder: List<Long> = s.imPinnedDialogs
     // #PIN-ALL-TABS (2026-11-24): кастомный порядок незакреплённых — для drag&drop.
     val localUnpinnedOrder: List<Long> = s.imUnpinnedOrder
+    // #IM-FREE-REORDER (2026-12-01): тумблер «Свободное перемещение диалогов».
+    // false (default) = «заморожено»: порядок строго по дате (как VK), новые
+    // сообщения поднимают диалог наверх, drag-handle выключен.
+    // true = ручной порядок (drag&drop): позиции фиксируются пользователем,
+    // новые сообщения НЕ двигают диалог (ожидаемо при включённом режиме).
+    val imFreeReorder: Boolean = s.imFreeReorder
 
     // #CHANNEL-NET: каналы/«Запросы», дозагруженные ПОСЛЕ основного getConversations
     // (legacy getConversations отдаёт не все каналы — #MODERN-SYNC-CURSOR; «Запросы»
@@ -880,7 +886,14 @@ fun MessagesScreen(
     // Fix #274: + сортировка pinned наверх + локальный reorder.
     // Вычисляется через derivedStateOf для эффективности (пересчёт только при
     // изменении chats, searchQuery, activeTab, folders, foldersEnabled, localPinnedOrder).
-    val filteredChats by remember(chats, searchQuery, activeTab, folders, foldersEnabled, localPinnedOrder, localArchivedIds, showChatsTab, showChannelsTab) {
+    // Fix #DRAG-UNPINNED-ORDER (2026-12-01): localUnpinnedOrder ОБЯЗАТЕЛЬНО в ключах
+    // remember — иначе drag&drop незакреплённых «не двигал» карточки. Причина: ключи
+    // remember сравниваются .equals() (структурно). При свапе непиннутых меняется ТОЛЬКО
+    // содержимое imUnpinnedOrder, а imPinnedDialogs парсится в структурно-равный список →
+    // старые ключи не менялись → derivedStateOf кэшировался с захваченным на 1-й
+    // композиции былым localUnpinnedOrder → filteredChats не перестраивался. Добавление
+    // ключа заставляет remember пересоздать derivedStateOf со свежим localUnpinnedOrder.
+    val filteredChats by remember(chats, searchQuery, activeTab, folders, foldersEnabled, localPinnedOrder, localUnpinnedOrder, imFreeReorder, localArchivedIds, showChatsTab, showChannelsTab) {
         derivedStateOf {
             var result = chats
             // Fix #356 #MSG-ARCHIVE: архивные диалоги исключены из основного
@@ -937,7 +950,10 @@ fun MessagesScreen(
             //    truth — s.imPinnedDialogs) ИЛИ серверное закрепление.
             //  - Внутри pinned: В ПОРЯДКЕ ЗАКРЕПЛЕНИЯ (localPinnedOrder).
             //  - Дальше — все остальные в порядке даты DESC.
-            val pinnedFirst = activeTab != unreadTabIndex
+            // #IM-FREE-REORDER (2026-12-01): ручной порядок активен ТОЛЬКО при включённом
+            // тумблере (imFreeReorder=true). Иначе — «заморожено»: порядок по дате
+            // DESC (как VK), новые сообщения поднимают диалог наверх, drag выключен.
+            val pinnedFirst = activeTab != unreadTabIndex && imFreeReorder
             val isServerPinned: (Chat) -> Boolean = { c ->
                 val sid = c.sortId
                 (sid != null && sid.isPinned()) || c.important == true
@@ -1768,6 +1784,10 @@ fun MessagesScreen(
                             isPinned = isPinned,
                             typingText = typingText,
                             readReceiptsEnabled = s.msgReadReceipts,
+                            // #IM-FREE-REORDER (2026-12-01): drag-перетаскивание активно
+                            // ТОЛЬКО при включённом тумблере. Выключен — handle скрыт,
+                            // порядок по дате («заморожено»).
+                            dragEnabled = imFreeReorder,
                             onClick = { onChatClick(chat) },
                             onMarkAsRead = { peerId, lastMsgId ->
                                 // §44 #DNR-MARK-READ-UX: при включённом DNR («не читалка»)
@@ -2205,6 +2225,10 @@ fun MessagesScreen(
 private fun ChatCard(
     chat: Chat,
     isPinned: Boolean = false,
+    // #IM-FREE-REORDER (2026-12-01): drag-перетаскивание (handle) доступно только
+    // при включённом тумблере. false — handle скрыт, карточка ведёт себя как
+    // обычная строка списка (порядок «заморожен», только тап/меню).
+    dragEnabled: Boolean = true,
     // #TYPING-FIX: живой typing для этого пира — заменяет сниппет последнего
     // сообщения («печатает…» / «Имя печатает…»); null = typing нет. Гаснет
     // по таймауту на стороне списка (см. LaunchedEffect(typingPeers)).
@@ -2326,6 +2350,13 @@ private fun ChatCard(
     // #DRAG-CARD: unpinned rememberUpdatedState — в composable scope (не в pointerInput).
     val currentUnpinnedIndex by androidx.compose.runtime.rememberUpdatedState(unpinnedIndex)
     val currentUnpinnedListSize by androidx.compose.runtime.rememberUpdatedState(unpinnedPeerIdsInOrder.size)
+    // #DRAG-SWAP-FRESH (2026-12-01): колбэки swap тоже оборачиваем в
+    // rememberUpdatedState. Раньше pointerInput захватывал ПЕРВУЮ лямбду
+    // (со старым замыканием unpinnedVisibleIds/порядка) — после первого
+    // свапа в том же жесте onDragSwapUnpinned работал со СТАРЫМ списком →
+    // повторные свапы не давали эффекта («только на одну позицию»).
+    val currentDragSwap by androidx.compose.runtime.rememberUpdatedState(onDragSwap)
+    val currentDragSwapUnpinned by androidx.compose.runtime.rememberUpdatedState(onDragSwapUnpinned)
 
     // Fix #274: анимация elevation + scale для dragging-карточки.
     val elevation by animateFloatAsState(
@@ -2531,6 +2562,9 @@ private fun ChatCard(
                 // вверх/вниз (swap при пересечении порога). Long press по handle
                 // НЕ открывает контекстное меню (это отдельная область) — меню
                 // открывается long press по остальной части карточки.
+                // #IM-FREE-REORDER (2026-12-01): handle виден только при включённом
+                // тумблере (dragEnabled). Выключен — скрыт (порядок по дате).
+                if (dragEnabled) {
                 Spacer(modifier = Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
@@ -2572,20 +2606,20 @@ private fun ChatCard(
                                     val threshold = cardHeightPx * 0.6f
                                     if (isPinned) {
                                         if (localDragOffsetY <= -threshold && currentPinnedIndex > 0) {
-                                            onDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
+                                            currentDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
                                             localDragOffsetY += cardHeightPx
                                         } else if (localDragOffsetY >= threshold &&
                                             currentPinnedIndex < currentPinnedListSize - 1) {
-                                            onDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
+                                            currentDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
                                             localDragOffsetY -= cardHeightPx
                                         }
                                     } else {
                                         if (localDragOffsetY <= -threshold && currentUnpinnedIndex > 0) {
-                                            onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
+                                            currentDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
                                             localDragOffsetY += cardHeightPx
                                         } else if (localDragOffsetY >= threshold &&
                                             currentUnpinnedIndex < currentUnpinnedListSize - 1) {
-                                            onDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex + 1)
+                                            currentDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex + 1)
                                             localDragOffsetY -= cardHeightPx
                                         }
                                     }
@@ -2602,6 +2636,7 @@ private fun ChatCard(
                             else MaterialTheme.colorScheme.outline,
                     )
                 }
+                } // конец if (dragEnabled)
             }
             // Fix #274: расширенное DropdownMenu — Закрепить/Открепить, Заглушить,
             // Отметить непрочитанным/прочитанным (как в нативном VK).

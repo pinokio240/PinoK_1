@@ -108,6 +108,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -2581,6 +2582,59 @@ fun VideoPlayerScreen(
                 .background(VK_BLACK)
                 .padding(contentPadding),
         ) {
+            // #VIDEO-DL-PROGRESS (2026-12-02): живой прогресс-бар скачивания видео.
+            // Раньше загрузка показывалась только тусклой иконкой скачивания в top-bar
+            // (без процентов) — юзер не видел, идёт ли она и насколько. Теперь, пока
+            // enqueueDownload/DOWNLOADING активен, под top-bar тонкой полосой рисуется
+            // LinearProgressIndicator с процентами (прогресс приходит из
+            // VideoDownloadManager.downloads → DownloadState.progress, обновляется
+            // через emitProgress/downloadWithResume каждые ~500мс или +2%).
+            val dlState = downloadState
+            if (dlState != null && dlState.isInProgress) {
+                val dlProgress = dlState.progress.coerceIn(0, 100)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(VK_BLACK)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Скачивание…",
+                            color = VK_TEXT_SECONDARY,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (dlProgress >= 0) "$dlProgress%" else "…",
+                            color = VK_WHITE,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    if (dlProgress > 0) {
+                        LinearProgressIndicator(
+                            progress = { dlProgress / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp),
+                            color = VK_GREEN,
+                            trackColor = VK_TEXT_SECONDARY.copy(alpha = 0.3f),
+                        )
+                    } else {
+                        // Прогресс ещё не известен (0 = старт / HLS-сборка) — indeterminate.
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp),
+                            color = VK_GREEN,
+                            trackColor = VK_TEXT_SECONDARY.copy(alpha = 0.3f),
+                        )
+                    }
+                }
+            }
+
             // ── Video container (video-container.s-e + wrapper-bottom.s-18) ─
             val useFillMax = immersive
             Box(
