@@ -361,6 +361,11 @@ object VideoDownloadManager {
             }
 
             AppLog.i(TAG, "enqueueDownload: ${video.title} (fileKey=$fileKey)")
+            // #VIDEO-DL-NOTIFY (2026-12-02): foreground-сервис стартует ДО первого
+            // updateState(QUEUED) — стартовый notify(0%) постится уже «живым»
+            // сервисом. Раньше notify шёл ДО startForegroundService() и первый
+            // апдейт мог теряться (уведомление висело на стартовом состоянии).
+            startForegroundService()
             // #34: сохраняем ownerId + title в DownloadState — нужно для
             // OfflineManagerScreen (удаление + воспроизведение + реальный заголовок).
             updateState(key, DownloadState(
@@ -374,7 +379,6 @@ object VideoDownloadManager {
             // переживают рестарт приложения даже если загрузка прервана.
             saveMetadata(video)
         }
-        startForegroundService()
 
         val job = scope.launch {
             try {
@@ -478,6 +482,9 @@ object VideoDownloadManager {
                 return true
             }
             AppLog.i(TAG, "enqueueUrlDownload: key=$key url=$trimmed title=${video.title}")
+            // #VIDEO-DL-NOTIFY (2026-12-02): старт foreground ДО первого updateState —
+            // чтобы стартовый notify(0%) не терялся гонкой notify→startForegroundService.
+            startForegroundService()
             updateState(key, DownloadState(
                 trackId = syntheticId,
                 status = DownloadStatus.QUEUED,
@@ -488,7 +495,6 @@ object VideoDownloadManager {
             // Сохраняем .meta с оригинальным Video (если есть thumb/duration).
             saveMetadata(video.copy(ownerId = syntheticOwner, id = syntheticId))
         }
-        startForegroundService()
 
         val job = scope.launch {
             try {
@@ -736,6 +742,15 @@ object VideoDownloadManager {
     @Volatile
     private var lastProgressTs: Long = 0L
 
+    // #VIDEO-DL-NOTIFY (2026-12-02): throttle НА ПОСТИНГ уведомления (не на StateFlow).
+    // Копия паттерна TrackDownloadManager Fix #142: Android NotificationService
+    // shed'ит апдейты при rate > ~6/sec («Package enqueue rate is... Shedding») —
+    // уведомление «замирало» на 0%/indeterminate. Постим не чаще 500мс; финальные
+    // события (завершение / нет активных) проходят всегда.
+    @Volatile
+    private var lastNotifyTs: Long = 0L
+    private const val NOTIFY_THROTTLE_MS = 500L
+
     private fun updateState(key: String, state: DownloadState) {
         // #RACE-FIX (2026-08-03): atomic update.
         _downloads.update { current -> current + (key to state) }
@@ -745,13 +760,23 @@ object VideoDownloadManager {
         // закрыт по паттерну TrackDownloadManager→MusicDownloadService.updateProgress.
         val current = _downloads.value.values
         val active = current.filter { it.isInProgress }
-        if (active.isNotEmpty()) {
-            val avg = active.map { it.progress }.average().toInt().coerceIn(0, 100)
-            VideoDownloadService.updateProgress(appContext, active.size, avg)
-        } else {
-            // Нет активных — при завершении последней оставляем краткое «готово»;
-            // сервис будет остановлен в maybeStopForegroundService().
-            VideoDownloadService.updateProgress(appContext, 0, 100)
+        val isFinal = active.isEmpty()
+        // #VIDEO-DL-NOTIFY (2026-12-02): throttle поста (как Fix #142 в аудио).
+        // Иначе emitProgress с delta>=2 на быстрых сегментах даёт rate>6/sec
+        // «Package enqueue rate is ... Shedding» → notify ронялся системой и
+        // шторка навсегда показывала стартовый 0%/indeterminate. Финальные
+        // состояния (isFinal) всегда проходят.
+        val nowMs = System.currentTimeMillis()
+        if (isFinal || nowMs - lastNotifyTs >= NOTIFY_THROTTLE_MS) {
+            lastNotifyTs = nowMs
+            if (active.isNotEmpty()) {
+                val avg = active.map { it.progress }.average().toInt().coerceIn(0, 100)
+                VideoDownloadService.updateProgress(appContext, active.size, avg)
+            } else {
+                // Нет активных — при завершении последней оставляем краткое «готово»;
+                // сервис будет остановлен в maybeStopForegroundService().
+                VideoDownloadService.updateProgress(appContext, 0, 100)
+            }
         }
     }
 
