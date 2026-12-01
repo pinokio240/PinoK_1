@@ -992,7 +992,16 @@ fun MessagesScreen(
                         if (lm != null) lm.date else 0L
                     }.forEach { add(it) }
                 }
-                pinnedSorted + unpinnedSorted
+                // #IM-NEW-TOP (2026-12-01): новое сообщение ВСЕГДА поднимает диалог
+                // наверх, даже при включённом ручном порядке. Делим на непрочитанные
+                // (unreadCount>0) и прочитанные; сверху — непрочитанные по дате DESC,
+                // затем прочитанные в ручном порядке. Так drag-порядок сохраняется
+                // для остальных, но диалог с пришедшим сообщением виден сразу.
+                val unreadTop = (pinnedSorted + unpinnedSorted).partition { it.unreadCount > 0 }
+                unreadTop.first.sortedByDescending { c ->
+                    val lm = c.lastMessage
+                    if (lm != null) lm.date else 0L
+                } + unreadTop.second
             } else {
                 // Fix #392 #IM-LOCAL-PIN: вне вкладки «Диалоги» — прежний порядок
                 // (дата DESC, stable), без pinned-пересортировки.
