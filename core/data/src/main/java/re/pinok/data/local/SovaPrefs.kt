@@ -302,7 +302,7 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
             // false (default) = «заморожено»: порядок по дате (как VK), новые
             // сообщения поднимают диалог наверх, drag-handle выключен.
             // true = ручной порядок через drag&drop (localUnpinnedOrder/Pinned).
-            imFreeReorder      = p[Keys.IM_FREE_REORDER]                ?: false,
+            imFreeReorder      = p[Keys.IM_FREE_REORDER]                ?: true,
             // #IM-CHANNEL-FIX (56-b-5): кэш «уведомления канала включены» — CSV peer_id.
             // Каналы в VK молчат по умолчанию (снапшот 55: апселл «Включить уведомления»);
             // пуш-конвейер (SovaApp) не может получить флаг канала через
@@ -1225,6 +1225,37 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
     }
 
     /**
+     * #IM-FREE-REORDER-MIGRATION (2026-12-01): одноразовое включение тумблера
+     * «Свободное перемещение диалогов» для существующих установок.
+     *
+     * Тумблер добавлен с default=false (вкладка «Разработка»), затем перенесён
+     * в Настройки → Сообщения с default=true. У пользователей, которые уже
+     * обновлялись до версии с тумблером (или просто открывали предпочтения),
+     * в DataStore могло персиститься false (ключ создался со значением по
+     * умолчанию). Чтобы после переноса не остаться «замороженным» — включаем
+     * ОДИН раз при отсутствии явного выбора true.
+     *
+     * Вызывается из SovaApp.onCreate (рядом с migrateReadReceiptsDefaultOn).
+     */
+    suspend fun migrateImFreeReorderDefaultOn(): Boolean {
+        val snap = ds.data.first()
+        val cur = snap[Keys.IM_FREE_REORDER_MIGRATED] ?: 0
+        if (cur >= 1) return false
+        val stored = snap[Keys.IM_FREE_REORDER]
+        // null = ключа нет = новый пользователь — default true применится сам;
+        // false = от старых версий → включаем один раз (свободное перемещение — базовая фича).
+        // true = уже включён — писать нечего, только ставим флаг.
+        val shouldReset = stored == false
+        ds.edit { p ->
+            if (shouldReset) {
+                p[Keys.IM_FREE_REORDER] = true
+            }
+            p[Keys.IM_FREE_REORDER_MIGRATED] = 1
+        }
+        return shouldReset
+    }
+
+    /**
      * #LOCKER-BG-MIGRATION (волна 36, 2026-09-10): одноразовое включение тумблера
      * «Блокировка при возврате из фона» для устройств с УЖЕ установленным PIN.
      *
@@ -1742,7 +1773,7 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         // #PIN-ALL-TABS: кастомный порядок незакреплённых — для drag&drop.
         val imUnpinnedOrder: List<Long> = emptyList(),
         // #IM-FREE-REORDER (2026-12-01): тумблер «Свободное перемещение диалогов».
-        val imFreeReorder: Boolean = false,
+        val imFreeReorder: Boolean = true,
         /** #IM-CHANNEL-FIX (56-b-5): peer_id каналов с ЯВНО включёнными уведомлениями (уже распарсен из CSV). Дефолт обязателен: конструкторы Snapshot строятся named-параметрами (класс бага Fix #276/#356). */
         val channelNotifEnabledIds: Set<Long> = emptySet(),
         /** P3.7: bubble-less дизайн — flat layout (без Card/bubble), default false. */
@@ -2330,6 +2361,7 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val IM_UNPINNED_ORDER    = stringPreferencesKey("im_unpinned_order")
         // #IM-FREE-REORDER (2026-12-01): тумблер «Свободное перемещение диалогов».
         val IM_FREE_REORDER      = booleanPreferencesKey("im_free_reorder")
+        val IM_FREE_REORDER_MIGRATED = intPreferencesKey("im_free_reorder_migrated")
         // #IM-CHANNEL-FIX (56-b-5): кэш «уведомления канала включены» (CSV peer_id;
         // "" = ключ не создавался → все каналы молчат по умолчанию, как в VK web).
         val CHANNEL_NOTIF_ENABLED = stringPreferencesKey("channel_notif_enabled")

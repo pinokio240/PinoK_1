@@ -581,18 +581,6 @@ private fun DevTab(
             ) { v -> scope.launch { app.prefs.setMessages2Enabled(v) } }
         }
         item {
-            // #IM-FREE-REORDER (2026-12-01): тумблер свободного перемещения диалогов
-            // в списке «Сообщения». ВЫКЛЮЧЕН (default) = «заморожено»: порядок по дате
-            // (как VK), новые сообщения поднимают диалог наверх, drag-handle скрыт.
-            // ВКЛЮЧЁН = ручной порядок через drag&drop (⋮⋮ на карточке); позиции
-            // фиксируются, новые сообщения НЕ двигают диалог.
-            ToggleRow(
-                title = "Свободное перемещение диалогов",
-                subtitle = "Вкл — ручной порядок диалогов в «Сообщениях» (drag за ⋮⋮, позиции сохраняются). Выкл (по умолчанию) — порядок по дате, новые сообщения поднимают диалог наверх.",
-                checked = s.imFreeReorder,
-            ) { v -> scope.launch { app.prefs.setImFreeReorder(v) } }
-        }
-        item {
             // #SETTINGS-DEVTAB (2026-10-14): глобальный kill-switch звонков. По умолчанию
             // ВЫКЛЮЧЕН. Когда выключен — скрывает весь функционал звонков: кнопки
             // аудио/видео в чатах, раздел «Звонки» в настройках/меню, входящий оверлей.
@@ -2411,6 +2399,17 @@ private fun MessagesTab(
         item { ToggleRow("Закреплённые сообщения", s.msgPinBar) { scope.launch { app.prefs.setMsgPinBar(it) } } }
         // P1.4: search + tabs в MessagesScreen.
         item { ToggleRow("Поиск и вкладки в чатах", s.msgSearch) { scope.launch { app.prefs.setMsgSearch(it) } } }
+        // #IM-FREE-REORDER (2026-12-01): свободное перемещение диалогов.
+        // По умолчанию ВКЛЮЧЕН (ручной порядок через drag за ⋮⋮). Выкл —
+        // «заморожено»: порядок по дате (как VK), новые сообщения поднимают
+        // диалог наверх, drag-handle скрыт.
+        item {
+            ToggleRow(
+                title = "Свободное перемещение диалогов",
+                subtitle = "Вкл — ручной порядок диалогов (drag за ⋮⋮, позиции сохраняются). Выкл — порядок по дате, новые сообщения поднимают диалог наверх.",
+                checked = s.imFreeReorder,
+            ) { v -> scope.launch { app.prefs.setImFreeReorder(v) } }
+        }
         // #MSG-TAB-TOGGLES (2026-10-16): полное включение/выключение вкладок
         // «Чаты» и «Каналы» в MessagesScreen. Default ON (вкладки видны).
         item { SectionHeader("Вкладки") }

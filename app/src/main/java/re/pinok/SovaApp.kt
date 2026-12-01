@@ -1202,6 +1202,11 @@ class SovaApp : Application(), SingletonImageLoader.Factory, CallsDependencies, 
                 // в DataStore persistился false (единственный писатель — сам тумблер).
                 val readReceiptsMigrated = prefs.migrateReadReceiptsDefaultOn()
                 if (readReceiptsMigrated) AppLog.i("SovaApp", "Read receipts migration: msg_read_receipts false→true (default ON per user request)")
+                // #IM-FREE-REORDER-MIGRATION (2026-12-01): одноразовое включение
+                // «Свободного перемещения диалогов» — у старых установок ключ мог
+                // персиститься false (тумблер был в «Разработке» с default=false).
+                val imFreeReorderMigrated = prefs.migrateImFreeReorderDefaultOn()
+                if (imFreeReorderMigrated) AppLog.i("SovaApp", "IM free-reorder migration: im_free_reorder false→true (default ON per user request)")
                 // #LOCKER-BG-MIGRATION (волна 36): одноразовое включение «Блокировки
                 // при возврате из фона» на устройствах с PIN, заданным ДО #LOCKER-UX
                 // (auto-enable) — там персистился lockerOnBackground=false и PIN

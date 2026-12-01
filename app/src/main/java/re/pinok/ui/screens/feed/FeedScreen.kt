@@ -595,8 +595,8 @@ fun FeedScreen(
             // что callsEchoCancel выше). Default false — как в SovaPrefs (раздел скрыт).
             messages2Enabled = false,
             // #IM-FREE-REORDER (2026-12-01): imFreeReorder добавлен в Snapshot без
-            // дефолта — initial-конструкция обязана передавать его. Default false.
-            imFreeReorder = false,
+            // дефолта — initial-конструкция обязана передавать его. Default true.
+            imFreeReorder = true,
             // #CALLS-AEC-TOGGLE: callsEchoCancel добавлен в Snapshot БЕЗ дефолта —
             // initial-конструкция обязана передавать его (тот же класс бага, что
             // Fix #100 / #110 / #189 / #monet-hybrid). Default true — как в SovaPrefs.
