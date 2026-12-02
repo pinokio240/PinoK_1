@@ -140,6 +140,8 @@ class VideoPipActivity : ComponentActivity() {
     private var posKey: String? = null
     private var title: String = ""
     private var pipEnteredOnce = false
+    // #PIP-RETRY: счётчик retry для IO-ошибок (длинные видео).
+    private var pipRetryCount = 0
     // #PIP-TEXTUREVIEW-REBIND: живёт ссылка на текущий TextureView. AndroidView-фабрика
     // выполняется ТОЛЬКО при первом создании view, поэтому при onNewIntent (новое видео)
     // новый ExoPlayer обязан явно перепривязаться к существующему TextureView через
@@ -536,6 +538,33 @@ class VideoPipActivity : ComponentActivity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 AppLog.e(TAG, "ExoPlayer error: ${error.errorCodeName}", error)
+                // #PIP-RETRY (2026-12-02): retry для длинных видео — PiP не имел
+                // retry-логики (fullscreen имеет 5 стратегий). При IO/timeout ошибке
+                // → prepare() + seekTo(savedPosition) после 1.5с delay, max 2 retries.
+                val p = player ?: return
+                if (pipRetryCount >= 2) {
+                    AppLog.w(TAG, "#PIP-RETRY: exhausted 2 retries — giving up")
+                    return
+                }
+                val isIoError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                if (!isIoError) {
+                    AppLog.w(TAG, "#PIP-RETRY: non-IO error (${error.errorCodeName}) — no retry")
+                    return
+                }
+                pipRetryCount++
+                val savedPos = p.currentPosition.coerceAtLeast(0L)
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    try {
+                        AppLog.i(TAG, "#PIP-RETRY: prepare() + seekTo($savedPos) (attempt $pipRetryCount)")
+                        p.seekTo(savedPos)
+                        p.prepare()
+                        p.playWhenReady = true
+                    } catch (e: Exception) {
+                        AppLog.w(TAG, "#PIP-RETRY: failed: ${e.message}")
+                    }
+                }, 1500L)
             }
         })
         return exo

@@ -2412,10 +2412,10 @@ private fun ChatCard(
             alpha = dragAlpha
         }
         .shadow(elevation = elevation.dp, shape = RoundedCornerShape(0.dp))
-        // #DRAG-CARD-HANDLE (2026-11-29): drag-жест ПЕРЕНЕСЁН с карточки на
-        // handle (иконка ⋮⋮ справа) — long press по карточке больше не
-        // конфликтует с контекстным меню: меню открывается по long press,
-        // drag — только через удержание handle.
+        // #DRAG-CARD-WHOLE (2026-12-02): detectDragGesturesAfterLongPress на ВСЕЙ
+        // карточке ПОСЛЕ combinedClickable → outer detector, получает события первым.
+        // Long press без движения → combinedClickable.onLongClick → menu.
+        // Long press + движение → onDragStart → menu закрывается, drag стартует.
         .combinedClickable(
             onClick = {
                 if (hasUnread) onMarkAsRead(chat.peer.id, lastMsgId)
@@ -2424,7 +2424,50 @@ private fun ChatCard(
             onLongClick = {
                 if (showListActions || isArchived) showContextMenu = true
             },
-        ),
+        )
+        .pointerInput(chat.peer.id) {
+            if (dragEnabled) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = {
+                        showContextMenu = false
+                        isDragging = true
+                        localDragOffsetY = 0f
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        localDragOffsetY = 0f
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        localDragOffsetY = 0f
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        localDragOffsetY += dragAmount.y
+                        val threshold = cardHeightPx * 0.6f
+                        if (isPinned) {
+                            if (localDragOffsetY <= -threshold && currentPinnedIndex > 0) {
+                                currentDragSwap(currentPinnedIndex, currentPinnedIndex - 1)
+                                localDragOffsetY += cardHeightPx
+                            } else if (localDragOffsetY >= threshold &&
+                                currentPinnedIndex < currentPinnedListSize - 1) {
+                                currentDragSwap(currentPinnedIndex, currentPinnedIndex + 1)
+                                localDragOffsetY -= cardHeightPx
+                            }
+                        } else {
+                            if (localDragOffsetY <= -threshold && currentUnpinnedIndex > 0) {
+                                currentDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex - 1)
+                                localDragOffsetY += cardHeightPx
+                            } else if (localDragOffsetY >= threshold &&
+                                currentUnpinnedIndex < currentUnpinnedListSize - 1) {
+                                currentDragSwapUnpinned(currentUnpinnedIndex, currentUnpinnedIndex + 1)
+                                localDragOffsetY -= cardHeightPx
+                            }
+                        }
+                    },
+                )
+            }
+        },
     colors = CardDefaults.cardColors(
             containerColor = when {
                 isDragging -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
