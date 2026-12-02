@@ -86,6 +86,7 @@ class VideoPipActivity : ComponentActivity() {
         const val EXTRA_OWNER_ID = "extra_owner_id"
         const val EXTRA_VIDEO_ID = "extra_video_id"
         const val EXTRA_PLAYBACK_RATE = "extra_playback_rate"
+        const val EXTRA_DURATION = "extra_duration"
 
         fun intent(
             context: Context,
@@ -95,12 +96,14 @@ class VideoPipActivity : ComponentActivity() {
             ownerId: Long,
             videoId: Long,
             playbackRate: Float = 1f,
+            durationSec: Int = 0,
         ): Intent = Intent(context, VideoPipActivity::class.java)
             .putExtra(EXTRA_URL, url)
             .putExtra(EXTRA_TITLE, title)
             .putExtra(EXTRA_POSITION, positionMs)
             .putExtra(EXTRA_OWNER_ID, ownerId)
             .putExtra(EXTRA_VIDEO_ID, videoId)
+            .putExtra(EXTRA_DURATION, durationSec)
             .putExtra(EXTRA_PLAYBACK_RATE, playbackRate)
 
         // #PIP-PAUSE-ON-NEW-VIDEO: держим ссылку на плеер активного PiP-окна,
@@ -142,6 +145,8 @@ class VideoPipActivity : ComponentActivity() {
     private var pipEnteredOnce = false
     // #PIP-RETRY: счётчик retry для IO-ошибок (длинные видео).
     private var pipRetryCount = 0
+    // #LONGVIDEO-BUFFER: длительность видео (сек) — для выбора LoadControl.
+    private var durationSec: Int = 0
     // #PIP-TEXTUREVIEW-REBIND: живёт ссылка на текущий TextureView. AndroidView-фабрика
     // выполняется ТОЛЬКО при первом создании view, поэтому при onNewIntent (новое видео)
     // новый ExoPlayer обязан явно перепривязаться к существующему TextureView через
@@ -183,6 +188,7 @@ class VideoPipActivity : ComponentActivity() {
         val ownerId = intent.getLongExtra(EXTRA_OWNER_ID, 0L)
         val videoId = intent.getLongExtra(EXTRA_VIDEO_ID, 0L)
         val playbackRate = intent.getFloatExtra(EXTRA_PLAYBACK_RATE, 1f).coerceIn(0.25f, 2f)
+        durationSec = intent.getIntExtra(EXTRA_DURATION, 0)
         title = intent.getStringExtra(EXTRA_TITLE) ?: ""
         if (url.isNullOrBlank()) return
         posKey = PlaybackPositionStore.videoKey(ownerId, videoId)
@@ -315,6 +321,7 @@ class VideoPipActivity : ComponentActivity() {
         val ownerId = intent.getLongExtra(EXTRA_OWNER_ID, 0L)
         val videoId = intent.getLongExtra(EXTRA_VIDEO_ID, 0L)
         val playbackRate = intent.getFloatExtra(EXTRA_PLAYBACK_RATE, 1f).coerceIn(0.25f, 2f)
+        durationSec = intent.getIntExtra(EXTRA_DURATION, 0)
         title = intent.getStringExtra(EXTRA_TITLE) ?: ""
         if (url.isNullOrBlank()) {
             AppLog.w(TAG, "empty URL — finishing")
@@ -499,9 +506,12 @@ class VideoPipActivity : ComponentActivity() {
         }
         val exo = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            // #VIDEO-NET (2026-10-02): PiP-видео играет на слабой сети (часто с
-            // оверлеем других приложений в трее) — увеличенный буфер под сеть.
-            .setLoadControl(VideoPlayerConfig.defaultLoadControl())
+            // #VIDEO-NET + #LONGVIDEO-BUFFER: для видео >30мин — увеличенный
+            // maxBuffer (90s Wi-Fi / 120s mobile), меньше ребуферингов на 1-5ч.
+            .setLoadControl(
+                if (durationSec > 30 * 60) VideoPlayerConfig.defaultLoadControlLongContent()
+                else VideoPlayerConfig.defaultLoadControl()
+            )
             .build()
         // #PIP-AUDIO-BG (2026-11-24): AudioAttributes + handleAudioFocus —
         // без этого аудио PiP останавливается при выключенном экране или когда

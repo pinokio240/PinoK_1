@@ -25,6 +25,12 @@ object VideoPlayerConfig {
     private const val BUFFER_MIN_MS_WIFI = 8_000
     private const val BUFFER_MAX_MS_WIFI = 40_000
 
+    // #LONGVIDEO-BUFFER (2026-12-02): для длинных видео (>30мин) увеличиваем
+    // maxBuffer до 90s на Wi-Fi и 120s на мобильной — больше места для
+    // восстановления после сетевых скачков, меньше ребуферингов на 1-5ч контенте.
+    private const val BUFFER_MAX_MS_WIFI_LONG = 90_000
+    private const val BUFFER_MAX_MS_MOBILE_LONG = 120_000
+
     // ── Мобильная / оффлайн / нестабильная сеть (более щадящий) ──
     private const val BUFFER_MIN_MS_MOBILE = 12_000
     private const val BUFFER_MAX_MS_MOBILE = 60_000
@@ -55,32 +61,32 @@ object VideoPlayerConfig {
      * DefaultLoadControl для видео-ExoPlayer. Выбирает буфер под текущую сеть:
      * на Wi-Fi — 8s/40s, на мобильной — 12s/60s (реже обрывы, быстрее
      * возобновление после ребуферинга).
+     *
+     * #LONGVIDEO-BUFFER (2026-12-02): для длинных видео (>30мин) — увеличенный
+     * maxBuffer (90s Wi-Fi / 120s mobile). Передай isLongContent=true когда
+     * видео длиннее 30 минут — меньше ребуферингов на 1-5ч контенте.
      */
-    fun defaultLoadControl(isOnWifi: Boolean): DefaultLoadControl {
-        return if (isOnWifi) {
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(
-                    BUFFER_MIN_MS_WIFI, BUFFER_MAX_MS_WIFI,
-                    BUFFER_FOR_PLAYBACK_MS, BUFFER_FOR_REBUFFER_MS,
-                )
-                .setBackBuffer(BACK_BUFFER_MS, /* retainBackBufferFromKeyframe = */ false)
-                .setPrioritizeTimeOverSizeThresholds(false)
-                .build()
+    fun defaultLoadControl(isOnWifi: Boolean, isLongContent: Boolean = false): DefaultLoadControl {
+        val maxBuffer = if (isLongContent) {
+            if (isOnWifi) BUFFER_MAX_MS_WIFI_LONG else BUFFER_MAX_MS_MOBILE_LONG
         } else {
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(
-                    BUFFER_MIN_MS_MOBILE, BUFFER_MAX_MS_MOBILE,
-                    BUFFER_FOR_PLAYBACK_MS, BUFFER_FOR_REBUFFER_MS,
-                )
-                .setBackBuffer(BACK_BUFFER_MS, /* retainBackBufferFromKeyframe = */ false)
-                // На слабой сети приоритет ВРЕМЕНИ над размером: продолжаем
-                // заполнять буфер, даже если byte-порог достигнут, пока не
-                // набрано время — меньше вероятность уйти в ребуферинг.
-                .setPrioritizeTimeOverSizeThresholds(true)
-                .build()
+            if (isOnWifi) BUFFER_MAX_MS_WIFI else BUFFER_MAX_MS_MOBILE
         }
+        val minBuffer = if (isOnWifi) BUFFER_MIN_MS_WIFI else BUFFER_MIN_MS_MOBILE
+        return DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                minBuffer, maxBuffer,
+                BUFFER_FOR_PLAYBACK_MS, BUFFER_FOR_REBUFFER_MS,
+            )
+            .setBackBuffer(BACK_BUFFER_MS, /* retainBackBufferFromKeyframe = */ false)
+            .setPrioritizeTimeOverSizeThresholds(!isOnWifi)
+            .build()
     }
 
     /** Шорткат: буфер под ТЕКУЩУЮ сеть (определяется автоматически). */
     fun defaultLoadControl(): DefaultLoadControl = defaultLoadControl(isOnWifi = isOnWifi())
+
+    /** #LONGVIDEO-BUFFER: буфер для длинного видео (>30мин). */
+    fun defaultLoadControlLongContent(): DefaultLoadControl =
+        defaultLoadControl(isOnWifi = isOnWifi(), isLongContent = true)
 }

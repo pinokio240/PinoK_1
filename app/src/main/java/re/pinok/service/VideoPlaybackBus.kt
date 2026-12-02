@@ -82,6 +82,9 @@ object VideoPlaybackBus {
     internal var videoId: Long = 0L
     @Volatile
     internal var playbackRate: Float = 1.0f
+    // #LONGVIDEO-BUFFER: длительность видео (сек) — для выбора LoadControl в PiP.
+    @Volatile
+    internal var durationSec: Int = 0
 
     /** Application context (НЕ activity) — для интентов сервиса. */
     @Volatile
@@ -151,12 +154,13 @@ object VideoPlaybackBus {
     }
 
     /** #NOTIFY-PIP: сохранить метаданные видео для запуска PiP из onDispose. */
-    fun setVideoMeta(url: String, title: String, ownerId: Long, videoId: Long, rate: Float) {
+    fun setVideoMeta(url: String, title: String, ownerId: Long, videoId: Long, rate: Float, duration: Int = 0) {
         videoUrl = url
         mediaTitle = title
         this.ownerId = ownerId
         this.videoId = videoId
         playbackRate = rate
+        durationSec = duration
     }
 
     /** #NOTIFY-PIP: deep-link пришёл — отметить что VideoPlayerScreen.onDispose

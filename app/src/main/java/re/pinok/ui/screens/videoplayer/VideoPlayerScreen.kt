@@ -1416,9 +1416,12 @@ fun VideoPlayerScreen(
             }
             ExoPlayer.Builder(context)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-                // #VIDEO-NET (2026-10-02): увеличенный буфер под сеть — реже
-                // обрывы и быстрее возобновление (на мобильной — щадящий 30s/120s).
-                .setLoadControl(VideoPlayerConfig.defaultLoadControl())
+                // #VIDEO-NET + #LONGVIDEO-BUFFER: для видео >30мин — увеличенный
+                // maxBuffer (90s Wi-Fi / 120s mobile), меньше ребуферингов на 1-5ч.
+                .setLoadControl(
+                    if (resolvedVideo.duration > 30 * 60) VideoPlayerConfig.defaultLoadControlLongContent()
+                    else VideoPlayerConfig.defaultLoadControl()
+                )
                 .build().apply {
                     val self = this // non-null ref for lambdas inside apply
                     setAudioAttributes(
@@ -1842,6 +1845,7 @@ fun VideoPlayerScreen(
                 resolvedVideo.ownerId,
                 resolvedVideo.id,
                 playbackRate,
+                resolvedVideo.duration,
             )
         }
         while (true) {
@@ -2031,6 +2035,7 @@ fun VideoPlayerScreen(
                                     VideoPlaybackBus.ownerId,
                                     VideoPlaybackBus.videoId,
                                     VideoPlaybackBus.playbackRate,
+                                    VideoPlaybackBus.durationSec,
                                 )
                             )
                             AppLog.i(TAG, "#NOTIFY-PIP: launched VideoPipActivity from onDispose (deep-link navigation)")
@@ -2532,6 +2537,7 @@ fun VideoPlayerScreen(
                         resolvedVideo.ownerId,
                         resolvedVideo.id,
                         playbackRate,
+                        resolvedVideo.duration,
                     )
                 )
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
@@ -3298,6 +3304,7 @@ fun VideoPlayerScreen(
                                                                         resolvedVideo.id,
                                                                         // #PIP-INHERIT-SETTINGS: скорость наследуется от видеоплеера.
                                                                         playbackRate,
+                                                                        resolvedVideo.duration,
                                                                     )
                                                                 )
                                                                 // #PIP-RETURN-POST (2026-11-17): после старта VideoPipActivity
