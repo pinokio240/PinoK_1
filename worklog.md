@@ -25336,3 +25336,19 @@ PiP-переходе пересоздавалось и теряло Surface → 
   явный TextureView и вызывает публичный Player.setVideoTextureView(textureView)
   (не путать с PlayerView). Контролы PlayerView (useController) в PiP-активности
   не используются — верхняя панель (Back/заголовок) уже своя, поэтому потери нет.
+
+## 2026-12-02 — PiP: финальная доработка TextureView (контролы, aspect-ratio, rebind)
+
+## После глубокой проверки субагентами (регрессии)
+- Замена PlayerView → TextureView чинит чёрный экран PiP, но сырая замена давала
+  3 регрессии. Внесены доработки в VideoPipActivity.kt:
+  1. Потеря контролов в развёрнутом режиме → центрированная Compose-кнопка
+     play/pause (togglePlayPause) + синхронизация isPlayingState (onIsPlayingChanged).
+  2. Искажение/кроп кадра → aspectRatio из player.videoSize (fit, как PlayerView)
+     в развёрнутом состоянии; Box contentAlignment=Center; в PiP — fillMaxSize.
+  3. Переключение видео в onNewIntent → новый ExoPlayer без поверхности (чёрный) →
+     явный rebind: textureView сохранён, после buildPlayer player.setVideoTextureView(tv).
+  - Сброс videoSizeState/isPlayingState в buildPlayer; удалён мёртвый val p в onCreate.
+- Read receipts фикс подтверждён субагентом (message_id, не cmid — корректен,
+  обратного регресса нет).
+- Сквозной аудит: блокирующих ошибок нет, git diff --check чист.

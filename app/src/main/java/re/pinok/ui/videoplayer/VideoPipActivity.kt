@@ -21,11 +21,14 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -136,7 +139,19 @@ class VideoPipActivity : ComponentActivity() {
     private var posKey: String? = null
     private var title: String = ""
     private var pipEnteredOnce = false
+    // #PIP-TEXTUREVIEW-REBIND: живёт ссылка на текущий TextureView. AndroidView-фабрика
+    // выполняется ТОЛЬКО при первом создании view, поэтому при onNewIntent (новое видео)
+    // новый ExoPlayer обязан явно перепривязаться к существующему TextureView через
+    // setVideoTextureView — иначе кадр остаётся чёрным (рендериться некому).
+    private var textureView: TextureView? = null
     private val isInPipState = mutableStateOf(false)
+    // #PIP-TEXTUREVIEW-FIX (2026-12-02): состояния, восстановленные после замены
+    // PlayerView на TextureView (см. ниже). PlayerView давал media3-контролы
+    // (useController) и RESIZE_MODE_FIT (letterbox); голый TextureView — нет.
+    // isPlayingState — для Compose play/pause в развёрнутом состоянии; videoSizeState
+    // — для принудительного aspect ratio, чтобы кадр не обрезался/не растягивался.
+    private val isPlayingState = mutableStateOf(false)
+    private val videoSizeState = mutableStateOf<androidx.media3.common.VideoSize?>(null)
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -171,14 +186,35 @@ class VideoPipActivity : ComponentActivity() {
         player?.release()
         player = buildPlayer(url, position, playbackRate)
         registerActivePlayer(player)
+        // #PIP-TEXTUREVIEW-REBIND: AndroidView-фабрика НЕ пере-выполняется при
+        // onNewIntent (та же Compose-позиция → тот же TextureView-инстанс), а
+        // buildPlayer() создал НОВЫЙ ExoPlayer. Без явной перепривязки новый плеер
+        // не связан ни с каким TextureView → картинка чёрная при переключении видео.
+        textureView?.let { tv ->
+            try {
+                player?.setVideoTextureView(tv)
+            } catch (e: Exception) {
+                AppLog.w(TAG, "rebind TextureView on new video failed: ${e.message}")
+            }
+        }
         // #PIP-AUDIO-PAUSE: новое видео → аудио на паузе.
         resumeAudioOnClose = PlayerConnection.pauseIfPlaying()
         isActive = true
         setContent {
             val inPip by isInPipState
             Box(
+                // #PIP-TEXTUREVIEW-FIX: центрируем letterbox-кадр (aspectRatio фаер).
                 modifier = Modifier.fillMaxSize().background(Color.Black),
+                contentAlignment = Alignment.Center,
             ) {
+                // #PIP-TEXTUREVIEW-FIX: aspect ratio из player.videoSize (fit, как у
+                // PlayerView RESIZE_MODE_FIT) в развёрнутом состоянии.
+                val vs = videoSizeState.value
+                val ar = if (vs != null && vs.width > 0 && vs.height > 0 && !inPip) {
+                    Modifier.aspectRatio(vs.width.toFloat() / vs.height.toFloat())
+                } else {
+                    Modifier.fillMaxSize()
+                }
                 AndroidView(
                     factory = { ctx ->
                         // #PIP-TEXTUREVIEW (2026-12-02): PlayerView в media3 1.8.0 НЕ
@@ -190,15 +226,19 @@ class VideoPipActivity : ComponentActivity() {
                         // Player.setVideoTextureView(TextureView): текстура живёт в
                         // обычной иерархии views и надёжно переносится в PiP-окно.
                         TextureView(ctx).apply {
-                            // p — непустой на момент setContent (присвоен выше).
-                            p!!.setVideoTextureView(this)
+                            // #PIP-TEXTUREVIEW-REBIND: сохраняем view для onNewIntent.
+                            textureView = this
+                            // player — непустой на момент setContent (присвоен выше).
+                            player!!.setVideoTextureView(this)
                         }
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = ar,
                 )
                 if (!inPip) {
                     Row(
                         modifier = Modifier
+                            // #PIP-TEXTUREVIEW-FIX: явно прижимаем к верху (Box центрирует).
+                            .align(Alignment.TopStart)
                             .fillMaxWidth()
                             .background(Color.Black.copy(alpha = 0.5f))
                             .statusBarsPadding(),
@@ -222,6 +262,30 @@ class VideoPipActivity : ComponentActivity() {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    // #PIP-TEXTUREVIEW-FIX: play/pause (вместо PlayerView useController).
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Transparent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IconButton(
+                            onClick = { togglePlayPause() },
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.5f)),
+                        ) {
+                            Icon(
+                                if (isPlayingState.value) {
+                                    Icons.Filled.Pause
+                                } else {
+                                    Icons.Filled.PlayArrow
+                                },
+                                contentDescription =
+                                    if (isPlayingState.value) "Пауза" else "Играть",
+                                tint = Color.White,
+                            )
+                        }
                     }
                 }
             }
@@ -289,28 +353,44 @@ class VideoPipActivity : ComponentActivity() {
             )
         }
 
-        val p = player
         setContent {
             val inPip by isInPipState
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black),
-) {
+                // #PIP-TEXTUREVIEW-FIX: центрируем letterbox-кадр (aspectRatio фаер).
+                contentAlignment = Alignment.Center,
+            ) {
+                // #PIP-TEXTUREVIEW-FIX: в развёрнутом состоянии голый TextureView не
+                // знает aspect ratio видео — PlayerView раньше добавлял RESIZE_MODE_FIT
+                // (letterbox). Применяем Modifier.aspectRatio из player.videoSize, чтобы
+                // кадр показывался целиком без растяжения/обрезания (в PiP не трогаем —
+                // там системное окно само ограничивает размер).
+                val vs = videoSizeState.value
+                val ar = if (vs != null && vs.width > 0 && vs.height > 0 && !inPip) {
+                    Modifier.aspectRatio(vs.width.toFloat() / vs.height.toFloat())
+                } else {
+                    Modifier.fillMaxSize()
+                }
                 AndroidView(
                     factory = { ctx ->
                         // #PIP-TEXTUREVIEW (2026-12-02): см. onCreate — TextureView +
                         // Player.setVideoTextureView вместо дефолтного SurfaceView.
                         TextureView(ctx).apply {
+                            // #PIP-TEXTUREVIEW-REBIND: сохраняем view для onNewIntent.
+                            textureView = this
                             // player — непустой на момент setContent (присвоен выше).
                             player!!.setVideoTextureView(this)
                         }
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = ar,
                 )
                 if (!inPip) {
                     Row(
                         modifier = Modifier
+                            // #PIP-TEXTUREVIEW-FIX: явно прижимаем к верху (Box центрирует).
+                            .align(Alignment.TopStart)
                             .fillMaxWidth()
                             .background(Color.Black.copy(alpha = 0.5f))
                             .statusBarsPadding(),
@@ -333,12 +413,42 @@ class VideoPipActivity : ComponentActivity() {
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    // #PIP-TEXTUREVIEW-FIX: раньше play/pause давал media3 PlayerView
+                    // (useController = !inPip). Голый TextureView контролы не рисует —
+                    // возвращаем центрированную кнопку play/pause в развёрнутом режиме.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Transparent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IconButton(
+                            onClick = { togglePlayPause() },
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.5f)),
+                        ) {
+                            Icon(
+                                if (isPlayingState.value) {
+                                    Icons.Filled.Pause
+                                } else {
+                                    Icons.Filled.PlayArrow
+                                },
+                                contentDescription =
+                                    if (isPlayingState.value) "Пауза" else "Играть",
+                                tint = Color.White,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
     private fun buildPlayer(url: String, position: Long, playbackRate: Float = 1f): ExoPlayer {
+        // #PIP-TEXTUREVIEW-FIX: сбрасываем размер/статус на новое видео, чтобы при
+        // onNewIntent не висели старые значения до первого onVideoSizeChanged.
+        videoSizeState.value = null
+        isPlayingState.value = false
         val ua = VkUserAgent.get(application)
         // P0.10 (Task 20): DefaultHttpDataSource НЕ отправляет cookies автоматически —
         // VK CDN для приватных/канальных видео требует remixsid/remixstid/remixstlid
@@ -407,7 +517,17 @@ class VideoPipActivity : ComponentActivity() {
         exo.playWhenReady = true
         exo.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
+                // #PIP-TEXTUREVIEW-FIX: синхронизируем Compose-play/pause (развёрнутый
+                // режим — больше нет media3 PlayerView-контролов).
+                isPlayingState.value = playing
                 refreshPipParams()
+            }
+
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                // #PIP-TEXTUREVIEW-FIX: голый TextureView не letterbox'ит кадр сам —
+                // PlayerView по умолчанию (RESIZE_MODE_FIT) это делал. Храним размеры
+                // видео, чтобы в развёрнутом состоянии применить Modifier.aspectRatio.
+                videoSizeState.value = videoSize
             }
 
             override fun onPlayerError(error: PlaybackException) {
