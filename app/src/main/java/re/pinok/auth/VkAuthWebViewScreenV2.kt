@@ -58,7 +58,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import re.pinok.auth.exchange.AuthDomainsConfig
 import re.pinok.auth.exchange.SilentTokenExchanger
 import re.pinok.util.AppLog
@@ -273,11 +276,21 @@ fun VkAuthWebViewScreenV2(
                                       return picked ? JSON.stringify(picked) : null;
                                     })();
                                 """.trimIndent()
-                                val holder = arrayOfNulls<String>(1)
-                                wvNow.evaluateJavascript(rawJs, object : android.webkit.ValueCallback<String> {
-                                    override fun onReceiveValue(value: String?) { holder[0] = value }
-                                })
-                                val res = holder[0]
+                                // #AUTHV2-TOKEN-FIX (2026-12-02): раньше результат
+                                // evaluateJavascript читался СИНХРОННО сразу после вызова
+                                // (holder[0]) — ValueCallback асинхронный → holder[0]
+                                // почти всегда null → web_token не прочитывался.
+                                // Теперь ждём callback через suspendCancellableCoroutine
+                                // (таймаут 1 сек — polling продолжится).
+                                val res = withTimeoutOrNull(1000L) {
+                                    suspendCancellableCoroutine<String?> { cont ->
+                                        wvNow.evaluateJavascript(rawJs, object : android.webkit.ValueCallback<String> {
+                                            override fun onReceiveValue(value: String?) {
+                                                if (cont.isActive) cont.resume(value)
+                                            }
+                                        })
+                                    }
+                                }
                                 if (!res.isNullOrBlank() && res != "null" && res.length >= 2 &&
                                     res.startsWith("\"") && res.endsWith("\"")
                                 ) {

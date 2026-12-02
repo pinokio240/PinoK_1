@@ -1962,11 +1962,13 @@ fun VideoPlayerScreen(
                             AppLog.w(TAG, "#NOTIFY-PIP: failed to launch PiP: ${e.message}")
                             // Fallback: release normally
                             VideoPlaybackBus.onPlayerReleased()
-                            exoPlayer?.release()
+                            // #WARN-FIX (2026-12-02): здесь exoPlayer non-null (внутри
+                            // p != null ветки) — убираем лишний safe call.
+                            exoPlayer.release()
                         }
                     } else {
                         VideoPlaybackBus.onPlayerReleased()
-                        exoPlayer?.release()
+                        exoPlayer.release()
                     }
                 } else {
                     VideoPlaybackBus.onPlayerReleased()

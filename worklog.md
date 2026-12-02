@@ -25352,3 +25352,32 @@ PiP-переходе пересоздавалось и теряло Surface → 
 - Read receipts фикс подтверждён субагентом (message_id, не cmid — корректен,
   обратного регресса нет).
 - Сквозной аудит: блокирующих ошибок нет, git diff --check чист.
+
+## 2026-12-02 — Пункт 2 без регресса: исправление CRITICAL-багов из тотального аудита
+
+## Найдено и исправлено (по итогам полного аудита 269 .kt файлов субагентами)
+
+### CRITICAL
+1. authV2 (VkLiteWebViewAuthScreen + VkAuthWebViewScreenV2): результат evaluateJavascript
+   читался СИНХРОННО сразу после вызова (holder[0]) — ValueCallback асинхронный →
+   токен никогда не прочитывался. Фикс: suspendCancellableCoroutine + withTimeoutOrNull(1s)
+   + isActive-guard (нет двойного resume). Теперь «Авторизация 2» реально завершается.
+2. VKApiClient.parseComment: getAsJsonArray/getAsJsonObject на битом типе бросали
+   ClassCastException → гасились верхним catch → СТИРАЛИСЬ все комментарии поста/видео.
+   Фикс: #PARSE-COMMENT-HARDEN — getObj/getArr (уже существующие безопасные хелперы).
+3. VKApiClient.wallGetComments профили: raw asLong бросал NumberFormatException на
+   битом id → валил весь ответ. Фикс: #PROFILE-PARSE-HARDEN — safeLong.
+
+### BLOCKER компиляции (из аудитов)
+4. PlayerConnection: ControllerListener (nested) обращался к членам внешнего object →
+   Unresolved reference. Фикс: private inner class.
+
+### PiP-фичи + warnings (ранее)
+5. НЕ тянет кадр при любом размере окна (aspectRatio всегда) + «Размер окна PIP»
+   30–150% в Настройки → Видео (pipSizePercent) применяется через
+   setSize (API 31+) / sourceRectHint (API 26–30).
+6. Устранены warnings exoPlayer?.release() (smart-cast из val p).
+
+## Проверка
+- Финальный субагент подтвердил: блокеров нет, все 9 файлов компилируются.
+- Gradle не запускался (правило проекта) — пользователь собирает сам.

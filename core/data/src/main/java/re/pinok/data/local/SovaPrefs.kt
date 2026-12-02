@@ -419,6 +419,10 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
             // Default true — рекламные ролики (is_ad / is_promoted) по умолчанию
             // НЕ воспроизводятся в VideoPlayerScreen, показывается заглушка.
             videoBlockAds = p[Keys.VIDEO_BLOCK_ADS] ?: true,
+            // #PIP-SIZE (2026-12-02): размер PiP-окна в процентах от экрана.
+            // 100 = системный размер по умолчанию, <100 меньше, >100 больше.
+            // Диапазон 30..150. Читается в VideoPipActivity.buildPipParams().
+            pipSizePercent = p[Keys.PIP_SIZE_PERCENT] ?: PIP_SIZE_PERCENT_DEFAULT,
             // OK-IMPL-1 (Stage 7) + FEED-FIX-4 (#349): включение встраивания
             // внешних видео (YouTube, OK.ru iframe, иные iframe-источники) И
             // нативного OK-воспроизведения в VideoPlatformRouter.
@@ -1074,6 +1078,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
     suspend fun setVideoAutoplay(v: Boolean)            = put(Keys.VIDEO_AUTOPLAY, v)
     /** Fix #VIDEO-BLOCK-ADS: вкл/выкл блокировки рекламных видео (is_ad / is_promoted). */
     suspend fun setVideoBlockAds(v: Boolean)            = put(Keys.VIDEO_BLOCK_ADS, v)
+    /** #PIP-SIZE: размер PiP-окна в % от экрана (30..150). */
+    suspend fun setPipSizePercent(v: Int)               = put(Keys.PIP_SIZE_PERCENT, v.coerceIn(30, 150))
     /** OK-IMPL-1 (Stage 7): включить/выключить встраивание внешних видео (YouTube/iframe). */
     suspend fun setExternalVideosEnabled(v: Boolean)     = put(Keys.EXTERNAL_VIDEOS_ENABLED, v)
     // Fix #337: редактор панелей — порядок и видимость кнопок.
@@ -1844,6 +1850,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val videoAutoplay: Boolean,
         /** Fix #VIDEO-BLOCK-ADS: блокировать рекламные видео (is_ad / is_promoted, default true). */
         val videoBlockAds: Boolean,
+        /** #PIP-SIZE (2026-12-02): размер PiP-окна в % от экрана (30..150, дефолт 100). */
+        val pipSizePercent: Int,
         /**
          * OK-IMPL-1 (Stage 7) + FEED-FIX-4 (#349): включение внешних видео
          * (YouTube/OK iframe/...) И нативного OK-воспроизведения.
@@ -2433,6 +2441,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val VIDEO_AUTOPLAY         = booleanPreferencesKey("video_autoplay")
         // Fix #VIDEO-BLOCK-ADS: блокировка рекламных видео (is_ad / is_promoted).
         val VIDEO_BLOCK_ADS        = booleanPreferencesKey("video_block_ads")
+        // #PIP-SIZE (2026-12-02): размер PiP-окна в % (30..150, дефолт 100).
+        val PIP_SIZE_PERCENT       = intPreferencesKey("pip_size_percent")
         // OK-IMPL-1 (Stage 7): включение внешних видео (YouTube/OK iframe).
         val EXTERNAL_VIDEOS_ENABLED = booleanPreferencesKey("external_videos_enabled")
         // Fix #337: редактор панелей — порядок и видимость кнопок.
@@ -2648,6 +2658,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         const val NEWS_POLL_INTERVAL_SEC_DEFAULT = 180
         // NEWS-AUTO-OFF: тумблер «Не обновлять новости автоматически» (default: автообновление вкл).
         const val NEWS_AUTO_REFRESH_OFF_DEFAULT = false
+        // #PIP-SIZE (2026-12-02): размер PiP-окна в % от экрана. 100 = системный дефолт.
+        const val PIP_SIZE_PERCENT_DEFAULT = 100
         // #CHAT-APPEARANCE (2026-10-16): дефолты независимого шрифта/фона диалога.
         const val CHAT_FONT_OVERRIDE_DEFAULT = false
         const val CHAT_FONT_SIZE_INDEX_DEFAULT = 0

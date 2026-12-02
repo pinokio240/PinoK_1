@@ -23,6 +23,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import re.pinok.util.AppLog
 
 /**
@@ -114,13 +117,22 @@ internal fun VkLiteWebViewAuthScreen(
                     val host = runCatching { Uri.parse(url).host }.getOrNull()
                     if (host == "m.vk.ru" || host == "m.vk.com" || host == "id.vk.ru" || host == "id.vk.com") {
                         try {
-                            // evaluateJavascript требует ValueCallback<String>; результат —
-                            // JSON-строка объекта в кавычках либо "null". Снимаем кавычки.
-                            val holder = arrayOfNulls<String>(1)
-                            wv.evaluateJavascript(readWebTokenJs(), object : ValueCallback<String> {
-                                override fun onReceiveValue(value: String?) { holder[0] = value }
-                            })
-                            val res = holder[0]
+                            // #AUTHV2-TOKEN-FIX (2026-12-02): раньше результат
+                            // evaluateJavascript читался СИНХРОННО сразу после вызова
+                            // (holder[0]) — но ValueCallback вызывается асинхронно на
+                            // UI-thread → holder[0] почти всегда null → токен никогда
+                            // не прочитывался, «Авторизация 2» не завершалась.
+                            // Теперь ждём callback через suspendCoroutine (короткий
+                            // таймаут 1 сек, чтобы polling продолжал работать).
+                            val res = withTimeoutOrNull(1000L) {
+                                suspendCancellableCoroutine<String?> { cont ->
+                                    wv.evaluateJavascript(readWebTokenJs(), object : ValueCallback<String> {
+                                        override fun onReceiveValue(value: String?) {
+                                            if (cont.isActive) cont.resume(value)
+                                        }
+                                    })
+                                }
+                            }
                             if (!res.isNullOrBlank() && res != "null" && res.length >= 2 &&
                                 res.startsWith("\"") && res.endsWith("\"")) {
                                 val inner = res.substring(1, res.length - 1)

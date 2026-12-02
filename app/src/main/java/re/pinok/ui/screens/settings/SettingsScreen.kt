@@ -3760,6 +3760,51 @@ private fun VideoTab(
             ) { scope.launch { app.prefs.setVideoBlockAds(it) } }
         }
 
+        // #PIP-SIZE (2026-12-02): размер PiP-окна в процентах от экрана
+        // (30..150, шаг 10, дефолт 100). Читается в VideoPipActivity.
+        item { SectionHeader("Картинка в картинке") }
+        item {
+            Card {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "Размер окна PIP",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            "${s.pipSizePercent}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        "Размер окна «картинка в картинке» при сворачивании видео. " +
+                            "100% — системный размер по умолчанию, меньше 100 — окно " +
+                            "меньше, больше 100 — больше. Меняется на устройстве при " +
+                            "следующем входе в PiP.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+                    )
+                    // Slider с шагом 10: 30, 40, ..., 150 (steps = 11 промежутков).
+                    Slider(
+                        value = s.pipSizePercent.toFloat(),
+                        onValueChange = { v ->
+                            scope.launch { app.prefs.setPipSizePercent(v.toInt()) }
+                        },
+                        valueRange = 30f..150f,
+                        steps = 11,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            }
+        }
+
         // W30-3 #VIDEO-BG-PLAYER: шаг прокрутки фонового видео-плеера.
         // Кнопки «−N сек / +N сек» на lock-screen/в медиа-уведомлении
         // (VideoPlaybackService) прокручивают видео на выбранный шаг.

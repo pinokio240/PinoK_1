@@ -605,6 +605,12 @@ fun FeedScreen(
             // обязана передавать его (тот же класс бага, что Fix #100/#110/#189).
             // Default 0.85f — как в SovaPrefs.
             uiScale = re.pinok.data.local.SovaPrefs.UI_SCALE_DEFAULT,
+            // #PIP-SIZE (2026-12-02): pipSizePercent добавлен в Snapshot БЕЗ дефолта —
+            // initial-конструкция обязана передавать его (тот же класс бага, что
+            // Fix #100 / #110 / #189 / #monet-hybrid). Default 100 — как в SovaPrefs.
+            // FeedScreen не использует это поле — реальное значение подгрузится из
+            // SovaPrefs при первом collect.
+            pipSizePercent = re.pinok.data.local.SovaPrefs.PIP_SIZE_PERCENT_DEFAULT,
             audioQuality = re.pinok.data.local.AudioQuality.Q192,
             // P0.18: storiesSwipeHints добавлен в Snapshot — initial-конструкция
             // обязана передавать его (default true, как в SovaPrefs).

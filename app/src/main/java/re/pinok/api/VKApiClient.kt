@@ -8344,7 +8344,11 @@ class VKApiClient(
                 for (el in profilesArr) {
                     if (!el.isJsonObject) continue
                     val o = el.asJsonObject
-                    val uid = o.get("id")?.asLong ?: continue
+                    // #PROFILE-PARSE-HARDEN (2026-12-02): safeLong вместо raw asLong —
+                    // битый id (boolean/строка) раньше бросал исключение и валил
+                    // ВЕСЬ ответ wall.getComments (комментарии пропадали).
+                    val uid = safeLong(o.get("id"))
+                    if (uid == 0L) continue
                     profiles[uid] = parseUserProfileMini(o)
                 }
             }
@@ -13946,7 +13950,10 @@ class VKApiClient(
             fromId = safeLong(o.get("from_id")),
             date = safeLong(o.get("date")),
             text = safeString(o.get("text")) ?: "",
-            likes = o.getAsJsonObject("likes")?.let { l ->
+            // Fix #237: числовые поля парсятся через safeInt/safeLong (VK web-API отдаёт
+            // булевы как true/false). likes — через getObj (битое значение не валит
+            // комментарий).
+            likes = getObj(o, "likes")?.let { l ->
                 Post.Likes(
                     count = safeInt(l.get("count")),
                     userLikes = safeInt(l.get("user_likes")),
@@ -13968,17 +13975,22 @@ class VKApiClient(
             // и для сообщений/постов.
             attachments = parseAttachments(o),
             // Fix #234: цепочка ID предков (для глубоких ответов на ответ на ответ).
-            parentsStack = o.getAsJsonArray("parents_stack")
+            // #PARSE-COMMENT-HARDEN (2026-12-02): getArr вместо getAsJsonArray —
+            // битое поле (примитив вместо массива) раньше бросало ClassCastException
+            // из .mapNotNull и гасилось верхним catch → стирались ВСЕ комментарии.
+            parentsStack = getArr(o, "parents_stack")
                 ?.takeIf { it.size() > 0 }
                 ?.mapNotNull { el -> safeLong(el).takeIf { !el.isJsonNull && it != 0L } },
             // Fix #234: превью ветки ответов. VK отдаёт thread только при явном
             // thread_items_count>0 в запросе. thread.items парсятся рекурсивно.
             // Fix #237: can_post/show_reply_button теперь через safeBool (VK web
             // отдаёт их как true/false).
-            thread = o.getAsJsonObject("thread")?.let { t ->
+            // #PARSE-COMMENT-HARDEN (2026-12-02): getObj/getArr вместо getAs* —
+            // битое поле больше не валит весь список комментариев.
+            thread = getObj(o, "thread")?.let { t ->
                 Comment.CommentThread(
                     count = safeInt(t.get("count")),
-                    items = t.getAsJsonArray("items")?.mapNotNull { el ->
+                    items = getArr(t, "items")?.mapNotNull { el ->
                         if (!el.isJsonObject) null else parseComment(el.asJsonObject)
                     } ?: emptyList(),
                     canPost = safeBool(t.get("can_post")),

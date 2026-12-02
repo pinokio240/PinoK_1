@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -207,10 +208,13 @@ class VideoPipActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxSize().background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
-                // #PIP-TEXTUREVIEW-FIX: aspect ratio из player.videoSize (fit, как у
-                // PlayerView RESIZE_MODE_FIT) в развёрнутом состоянии.
+                // #PIP-TEXTUREVIEW-FIX: aspect ratio из player.videoSize применяем
+                // ВСЕГДА (и в развёрнутом состоянии, и в PiP-окне). Голый TextureView не
+                // letterbox'ит сам (PlayerView раньше давал RESIZE_MODE_FIT); без этого
+                // кадр растягивается/обрезается на произвольный размер PiP-окна.
+                // Чёрные поля по краям допустимы, растяжение — нет.
                 val vs = videoSizeState.value
-                val ar = if (vs != null && vs.width > 0 && vs.height > 0 && !inPip) {
+                val ar = if (vs != null && vs.width > 0 && vs.height > 0) {
                     Modifier.aspectRatio(vs.width.toFloat() / vs.height.toFloat())
                 } else {
                     Modifier.fillMaxSize()
@@ -362,13 +366,13 @@ class VideoPipActivity : ComponentActivity() {
                 // #PIP-TEXTUREVIEW-FIX: центрируем letterbox-кадр (aspectRatio фаер).
                 contentAlignment = Alignment.Center,
             ) {
-                // #PIP-TEXTUREVIEW-FIX: в развёрнутом состоянии голый TextureView не
-                // знает aspect ratio видео — PlayerView раньше добавлял RESIZE_MODE_FIT
-                // (letterbox). Применяем Modifier.aspectRatio из player.videoSize, чтобы
-                // кадр показывался целиком без растяжения/обрезания (в PiP не трогаем —
-                // там системное окно само ограничивает размер).
+                // #PIP-TEXTUREVIEW-FIX: aspect ratio из player.videoSize применяем
+                // ВСЕГДА (и в развёрнутом состоянии, и в PiP-окне). Голый TextureView не
+                // letterbox'ит сам (PlayerView раньше давал RESIZE_MODE_FIT); без этого
+                // кадр растягивается/обрезается на произвольный размер PiP-окна.
+                // Чёрные поля по краям допустимы, растяжение — нет.
                 val vs = videoSizeState.value
-                val ar = if (vs != null && vs.width > 0 && vs.height > 0 && !inPip) {
+                val ar = if (vs != null && vs.width > 0 && vs.height > 0) {
                     Modifier.aspectRatio(vs.width.toFloat() / vs.height.toFloat())
                 } else {
                     Modifier.fillMaxSize()
@@ -631,6 +635,10 @@ class VideoPipActivity : ComponentActivity() {
 
     private fun buildPipParams(): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
+        // #PIP-SIZE (2026-12-02): размер PiP-окна из настроек (30..150%).
+        // Вызывается и при отрисовке параметров перед входом в PiP, и при
+        // refreshPipParams() — поэтому настройка реально влияет на окно.
+        applyPipSize(builder)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 builder.setAutoEnterEnabled(true)
@@ -676,6 +684,46 @@ class VideoPipActivity : ComponentActivity() {
         )
         builder.setActions(actions)
         return builder.build()
+    }
+
+    // #PIP-SIZE (2026-12-02): размер PiP-окна в процентах от экрана (30..150).
+    // Настройка читается из синхронного кэша SovaPrefs (prefsSnapshot, Fix #336),
+    // т.к. buildPipParams() вызывается на main-потоке и не может suspend'ить.
+    // Android не даёт задать произвольный размер PiP-окна напрямую на всех API:
+    //   - API 31+ (S): PictureInPictureParams.Builder.setSize(width, height) — px;
+    //   - API 26-30: только setSourceRectHint(Rect) — область экрана, из которой
+    //     система строит PiP (окно приблизительно соответствует прямоугольнику).
+    // Масштабируем полный размер рабочей области экрана на percent/100.
+    private fun applyPipSize(builder: PictureInPictureParams.Builder) {
+        val percent = ((applicationContext as? SovaApp)?.prefsSnapshot
+            ?.pipSizePercent ?: 100).coerceIn(30, 150)
+        if (percent == 100) return  // системный размер по умолчанию — не трогаем
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager ?: return
+            val widthPx: Int
+            val heightPx: Int
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = wm.currentWindowMetrics.bounds
+                widthPx = bounds.width()
+                heightPx = bounds.height()
+            } else {
+                val size = android.graphics.Point()
+                wm.defaultDisplay.getRealSize(size)
+                widthPx = size.x
+                heightPx = size.y
+            }
+            val w = (widthPx * percent / 100f).toInt().coerceAtLeast(1)
+            val h = (heightPx * percent / 100f).toInt().coerceAtLeast(1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setSize(w, h)
+            } else {
+                builder.setSourceRectHint(Rect(0, 0, w, h))
+            }
+            AppLog.i(TAG, "applyPipSize: $percent% -> ${w}x$h")
+        } catch (e: Exception) {
+            AppLog.w(TAG, "applyPipSize failed: ${e.message}")
+        }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
