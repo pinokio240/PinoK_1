@@ -3767,6 +3767,24 @@ private fun VideoTab(
         item {
             Card {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    // #PIP-SIZE-DROPDOWN (2026-12-02): выпадающий список размеров PiP
+                    // вместо слайдера. Android НЕ имеет API для абсолютного размера —
+                    // setAspectRatio единственный рычаг (ratio → площадь). VK web тоже
+                    // не управляет PiP размером (disablePiPResizeHandling: true).
+                    // Список предлагает именованные пресеты с конкретными процентами.
+                    val pipPresets = remember {
+                        listOf(
+                            40 to "Минимальный (40%)",
+                            60 to "Маленький (60%)",
+                            80 to "Средний (80%)",
+                            100 to "Обычный (100%)",
+                            120 to "Большой (120%)",
+                            140 to "Крупный (140%)",
+                            160 to "Максимальный (160%)",
+                        )
+                    }
+                    val currentPresetLabel = pipPresets.minByOrNull { kotlin.math.abs(it.first - s.pipSizePercent) }?.second ?: "Обычный (100%)"
+                    var pipDropdownExpanded by remember { mutableStateOf(false) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -3777,23 +3795,36 @@ private fun VideoTab(
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        Text(
-                            "${s.pipSizePercent}%",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Box {
+                            TextButton(onClick = { pipDropdownExpanded = true }) {
+                                Text(currentPresetLabel, color = MaterialTheme.colorScheme.primary)
+                            }
+                            DropdownMenu(
+                                expanded = pipDropdownExpanded,
+                                onDismissRequest = { pipDropdownExpanded = false },
+                            ) {
+                                pipPresets.forEach { (percent, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            pipDropdownExpanded = false
+                                            scope.launch { app.prefs.setPipSizePercent(percent) }
+                                        },
+                                        leadingIcon = if (percent == s.pipSizePercent) {
+                                            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                        } else null,
+                                    )
+                                }
+                            }
+                        }
                     }
+                    // Тонкая настройка слайдером (для промежуточных значений, шаг 5%)
                     Text(
-                        "Размер окна «картинка в картинке» при сворачивании видео. " +
-                            "100% — системный размер по умолчанию, меньше 100 — окно " +
-                            "меньше (до 40%), больше 100 — больше (до 160%). Меняется " +
-                            "на устройстве при следующем входе в PiP.",
-                        style = MaterialTheme.typography.bodySmall,
+                        "Тонкая настройка (шаг 5%)",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
                     )
-                    // #PIP-SIZE-DIRECT-SLIDER: range 40..160, шаг 5. steps = N промежу-
-                    // точных делений: 25 позиций (40,45,...,160) => N = 25-2 = 23.
                     Slider(
                         value = s.pipSizePercent.toFloat(),
                         onValueChange = { v ->
@@ -3803,12 +3834,12 @@ private fun VideoTab(
                         steps = 23,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    // #PIP-SIZE-PLATFORM-NOTE (2026-12-02): пояснение об ограничении
-                    // на старых Android — размер окна контролируется системой.
+                    // #PIP-SIZE-PLATFORM-NOTE: пояснение об ограничении.
                     Text(
-                        "На Android 12+ (API 31+) размер окна управляется слайдером. " +
-                            "На более старых версиях Android размер окна контролируется " +
-                            "системой — слайдер влияет только на анимацию входа/выхода.",
+                        "На Android 12+ (API 31+) размер окна управляется соотношением " +
+                            "сторон (setAspectRatio). На более старых версиях Android размер " +
+                            "окна контролируется системой. VK web также не управляет размером " +
+                            "PiP (disablePiPResizeHandling: true в player config).",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         modifier = Modifier.padding(top = 4.dp, horizontal = 4.dp),
