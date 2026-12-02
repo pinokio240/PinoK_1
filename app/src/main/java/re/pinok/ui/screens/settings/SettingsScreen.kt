@@ -3760,8 +3760,9 @@ private fun VideoTab(
             ) { scope.launch { app.prefs.setVideoBlockAds(it) } }
         }
 
-        // #PIP-SIZE (2026-12-02): размер PiP-окна в процентах от экрана
-        // (30..150, шаг 10, дефолт 100). Читается в VideoPipActivity.
+        // #PIP-SIZE-DIRECT (2026-12-02): размер PiP-окна в процентах (40..160,
+        // шаг 5, дефолт 100; ПРЯМАЯ логика: меньше 100 = меньше окно, больше 100 =
+        // больше). Читается в VideoPipActivity.applyPipSize.
         item { SectionHeader("Картинка в картинке") }
         item {
             Card {
@@ -3785,20 +3786,21 @@ private fun VideoTab(
                     Text(
                         "Размер окна «картинка в картинке» при сворачивании видео. " +
                             "100% — системный размер по умолчанию, меньше 100 — окно " +
-                            "меньше, больше 100 — больше. Меняется на устройстве при " +
-                            "следующем входе в PiP.",
+                            "меньше (до 40%), больше 100 — больше (до 160%). Меняется " +
+                            "на устройстве при следующем входе в PiP.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
                     )
-                    // Slider с шагом 10: 30, 40, ..., 150 (steps = 11 промежутков).
+                    // #PIP-SIZE-DIRECT-SLIDER: range 40..160, шаг 5. steps = N промежу-
+                    // точных делений: 25 позиций (40,45,...,160) => N = 25-2 = 23.
                     Slider(
                         value = s.pipSizePercent.toFloat(),
                         onValueChange = { v ->
                             scope.launch { app.prefs.setPipSizePercent(v.toInt()) }
                         },
-                        valueRange = 30f..150f,
-                        steps = 11,
+                        valueRange = 40f..160f,
+                        steps = 23,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }

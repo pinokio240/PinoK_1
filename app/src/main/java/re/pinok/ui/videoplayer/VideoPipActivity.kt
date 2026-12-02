@@ -635,7 +635,7 @@ class VideoPipActivity : ComponentActivity() {
 
     private fun buildPipParams(): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
-        // #PIP-SIZE (2026-12-02): размер PiP-окна из настроек (30..150%).
+        // #PIP-SIZE-DIRECT (2026-12-02): размер PiP-окна из настроек (40..160%).
         // Вызывается и при отрисовке параметров перед входом в PiP, и при
         // refreshPipParams() — поэтому настройка реально влияет на окно.
         applyPipSize(builder)
@@ -686,30 +686,35 @@ class VideoPipActivity : ComponentActivity() {
         return builder.build()
     }
 
-    // #PIP-SIZE (2026-12-02): «Размер PiP» 30..150%. Читается из синхронного кэша
-    // SovaPrefs (prefsSnapshot, Fix #336), т.к. buildPipParams() вызывается на
-    // main-потоке и не может suspend'ить.
+    // #PIP-SIZE-DIRECT (2026-12-02): «Размер PiP» 40..160%. Читается из синхронного
+    // кэша SovaPrefs (prefsSnapshot, Fix #336), т.к. buildPipParams() вызывается на
+    // main-потоке и не может suspend'ить. Диапазон/шаг слайдера и coerceIn в
+    // SovaPrefs изменены на 40..160 (шаг 5).
     //
     // #PIP-SIZE-PLATFORM-LIMITS — честные границы Android (см. AOSP
     // PictureInPictureParams.java и wm/shell/pip/PipSizeSpecHandler.java):
     //   - public API НЕ содержит PictureInPictureParams.Builder.setSize(...) на
     //     любом API. Абсолютный размер PiP-окна приложению задать нельзя.
-    //   - Размер окна Android выводит САМ из setAspectRatio(): max ширина = короткая
-    //     грань экрана (short edge), высота = maxWidth/ratio (обе оси связаны ratio).
-    //     Поэтому «растянуть» обе оси сколь угодно нельзя — ширина упирается в кап.
-    //   - setSourceRectHint() управляет ТОЛЬКО анимацией входа/выхода (кроп-регион),
-    //     а не размером постоянного окна. На API 26-30 постоянный размер вообще не
-    //     меняется приложением; на 31+ единственный входной параметр размера — ratio.
+    //   - Размер окна Android выводит САМ из setAspectRatio(): на 31+ в пределах
+    //     капа окно максимизируется — при ratio>1 ширина упирается в короткую грань,
+    //     высота = maxWidth/ratio. Поэтому площадь окна РАСТЁТ, когда ratio ближе к
+    //     1:1, и МЕНЬШАЕТСЯ, когда ratio уходит в края допустимого диапазона
+    //     [1:2.39 .. 2.39:1] (isValidPictureInPictureAspectRatio).
+    //   - setSourceRectHint() — область анимации входа/выхода (кроп-регион).
+    //     На API 26-30 это ЕДИНСТВЕННЫЙ видимый эффект настройки (персистентный
+    //     размер там приложением не меняется).
     //
-    // БАГ-ФИКС (причина жалобы «меняется только высота»): раньше w и h масштабиро-
-    // вались ОДНИМ множителем sqrt(percent/100), поэтому w/h ВСЕГДА равнялся
-    // экранному соотношению — setAspectRatio каждую сессию получал одну и ту же
-    // константу (no-op), и система считала одинаковый размер окна при любом проценте;
-    // реагировал лишь sourceRectHint (переход), что читалось как «высота меняется,
-    // ширина нет».
+    // #PIP-SIZE-DIRECT-INVERT-FIX (причина жалобы пользователя «уменьшаю процент,
+    // а PiP увеличивается»): старая формула ratio = baseRatio * (1/t) ЛОМАЛА ПРЯМУЮ
+    // ПРОПОРЦИЮ и для ПОРТРЕТНОГО видео давала ИНВЕРСИЮ — при t<1 (меньше 100%)
+    // portrait-ratio (0.56) множился на (1/t)>1 и переваливал за 1.0, окно
+    // «переворачивалось» в альбомное и становилось БОЛЬШЕ; при t>1 ratio сжимался
+    // к 0.56/1.6=0.35, окно становилось уже. Итог: стрелка процента работала
+    // наоборот. Новая формула строит ratio ПРЯМО от процента (см. ниже) для обеих
+    // ориентаций.
     private fun applyPipSize(builder: PictureInPictureParams.Builder) {
         val percent = ((applicationContext as? SovaApp)?.prefsSnapshot
-            ?.pipSizePercent ?: 100).coerceIn(30, 150)
+            ?.pipSizePercent ?: 100).coerceIn(40, 160)
         // 100% НЕ выходим рано: на 31+ всё равно надо передать реальные пиксели
         // видео в setAspectRatio, чтобы окно было ровно под контент (без системных
         // letterbox-полос) — это официальный рекомендованный паттерн.
@@ -728,30 +733,31 @@ class VideoPipActivity : ComponentActivity() {
             heightPx = size.y
         }
         try {
-            // #PIP-SIZE-SOURCE-RECT: область входа/выхода масштабируем от ЦЕНТРА
-            // экрана (а не от (0,0)) на sqrt(percent/100) — обе оси перехода
-            // участвуют симметрично. Работает на всех O+; на API 26-30 это
-            // ЕДИНСТВЕННЫЙ видимый эффект настройки (персистентный размер там
-            // не меняется приложением в принципе).
-            val scale = kotlin.math.sqrt(percent / 100.0)
-            val sw = (widthPx * scale).toInt().coerceAtLeast(1)
-            val sh = (heightPx * scale).toInt().coerceAtLeast(1)
+            // #PIP-SIZE-DIRECT-SOURCE-RECT: область входа/выхода масштабируем от
+            // ЦЕНТРА экрана ПРЯМО ПРОПОРЦИОНАЛЬНО проценту (НЕ sqrt!): обе оси
+            // перехода получают w = widthPx*t, h = heightPx*t при t=percent/100.
+            // t<1 -> исходный кадр входа меньше (40% => 0.4 площади), t>1 -> больше.
+            // Работает на всех O+; на API 26-30 это единственный видимый эффект.
+            val t = percent / 100.0
+            val sw = (widthPx * t).toInt().coerceAtLeast(1)
+            val sh = (heightPx * t).toInt().coerceAtLeast(1)
             val left = ((widthPx - sw) / 2).coerceAtLeast(0)
             val top = ((heightPx - sh) / 2).coerceAtLeast(0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 builder.setSourceRectHint(Rect(left, top, left + sw, top + sh))
             }
 
-            // #PIP-SIZE-ASPECT (только API 31+): размер окна система выводит
-            // ИЗ setAspectRatio. Процент отображаем в СООТНОШЕНИЕ окна, чтобы обе
-            // оси пересчитывались вместе:
-            //   100% -> реальные пиксели видео (окно точно под контент, кадр не
-            //          искажается и не letterbox'ится системой);
-            //   >100% -> ratio стремится к 1:1 («квадратнее» => окно выше/крупнее
-            //          в пределах капа, короткая грань), высота растёт сильнее;
-            //   <100% -> ratio шире/площе (окно мельче по обеим осям).
-            // Вне bounds [1:2.39..2.39:1] система может выбросить исключение
-            // (isValidPictureInPictureAspectRatio) — поэтому clamp'им на границы.
+            // #PIP-SIZE-DIRECT-ASPECT (только API 31+, размер окна ИЗ setAspectRatio):
+            // прямая пропорция «процент => размер». Площадь PiP-окна максимальна при
+            // ratio=1:1 и убывает к пределам. Поэтому:
+            //   100% -> ratio = базовое соотношение видео (окно ровно под контент);
+            //   >100% -> ratio интерполируется В СТОРОНУ 1:1 (окно крупнее/квадратнее,
+            //          больше площади в пределах капа);
+            //   <100% -> ratio интерполируется В СТОРОНУ предела [1:2.39..2.39:1]
+            //          (окно уже/площе, меньше площади).
+            // Соотношение сторон видео НЕ искажается: окно letterbox'ится системой,
+            // но фрейм остаётся с исходным aspect (нажатие «развернуть» покажет кадр
+            // без растяжения).
             val video = player?.videoSize
             val baseW = (video?.width ?: 0).toDouble().coerceAtLeast(1.0)
             val baseH = (video?.height ?: 0).toDouble().coerceAtLeast(1.0)
@@ -760,10 +766,25 @@ class VideoPipActivity : ComponentActivity() {
             } else {
                 widthPx.toDouble() / heightPx.toDouble()
             }
-            val t = percent / 100.0
             val maxRatio = 2.39
-            var ratio = baseRatio * (1.0 / t)
-            ratio = ratio.coerceIn(1.0 / maxRatio, maxRatio)
+            val minRatio = 1.0 / maxRatio
+            val ratio: Double = if (t >= 1.0) {
+                // УВЕЛИЧЕНИЕ (100..160): u=0@100%, 1@160%. ratio -> 1:1.
+                val u = ((t - 1.0) / 0.6).coerceIn(0.0, 1.0)
+                if (baseRatio >= 1.0) {
+                    baseRatio - (baseRatio - 1.0) * u
+                } else {
+                    baseRatio + (1.0 - baseRatio) * u
+                }
+            } else {
+                // УМЕНЬШЕНИЕ (40..100): v=0@100%, 1@40%. ratio -> к пределу.
+                val v = ((1.0 - t) / 0.6).coerceIn(0.0, 1.0)
+                if (baseRatio >= 1.0) {
+                    baseRatio + (maxRatio - baseRatio) * v
+                } else {
+                    baseRatio - (baseRatio - minRatio) * v
+                }
+            }.coerceIn(minRatio, maxRatio)
             // Rational нормализует дробь сам, поэтому достаточно взять удобный
             // масштаб (shortest side = 100) — итоговое w:h будет равно ratio.
             if (ratio < 1.0) {
