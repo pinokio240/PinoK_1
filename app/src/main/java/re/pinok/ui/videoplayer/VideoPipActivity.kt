@@ -47,7 +47,9 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
+// #PIP-TEXTUREVIEW (2026-12-02): явный TextureView для рендера в PiP —
+// PlayerView не даёт публичного setSurfaceType в media3 1.8.0.
+import android.view.TextureView
 import re.pinok.SovaApp
 import re.pinok.media.PlaybackPositionStore
 import re.pinok.media.PlayerConnection
@@ -179,21 +181,19 @@ class VideoPipActivity : ComponentActivity() {
             ) {
                 AndroidView(
                     factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            // #PIP-BLACK-SURFACE (2026-12-02): по умолчанию PlayerView
-                            // рендерит через SurfaceView (отдельное окно в иерархии).
-                            // При входе в PiP окно пересоздаётся, SurfaceView теряет
-                            // Surface, ExoPlayer не перепривязывается к новому →
-                            // звук идёт (аудио-renderer продолжает), картинка чёрная.
-                            // TextureView живёт в обычной иерархии views и надёжно
-                            // переносится в PiP-окно — единственная надёжная привязка
-                            // кадров в PiP на всех API 26+.
-                            setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW)
-                            this.player = player
-                            useController = true
+                        // #PIP-TEXTUREVIEW (2026-12-02): PlayerView в media3 1.8.0 НЕ
+                        // даёт публичного setSurfaceType (константы приватные), и по
+                        // умолчанию рендерит через SurfaceView (отдельное окно) —
+                        // при входе в PiP окно пересоздаётся, SurfaceView теряет
+                        // Surface, ExoPlayer не перепривязывается → звук идёт,
+                        // картинка чёрная. Используем явный TextureView + публичный
+                        // Player.setVideoTextureView(TextureView): текстура живёт в
+                        // обычной иерархии views и надёжно переносится в PiP-окно.
+                        TextureView(ctx).apply {
+                            // p — непустой на момент setContent (присвоен выше).
+                            p!!.setVideoTextureView(this)
                         }
                     },
-                    update = { pv -> pv.useController = !inPip },
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (!inPip) {
@@ -296,18 +296,16 @@ class VideoPipActivity : ComponentActivity() {
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black),
-            ) {
+) {
                 AndroidView(
                     factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            // #PIP-BLACK-SURFACE (2026-12-02): см. onCreate — TextureView,
-                            // а не дефолтный SurfaceView, для надёжного рендера в PiP.
-                            setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW)
-                            this.player = p
-                            useController = true
+                        // #PIP-TEXTUREVIEW (2026-12-02): см. onCreate — TextureView +
+                        // Player.setVideoTextureView вместо дефолтного SurfaceView.
+                        TextureView(ctx).apply {
+                            // player — непустой на момент setContent (присвоен выше).
+                            player!!.setVideoTextureView(this)
                         }
                     },
-                    update = { pv -> pv.useController = !inPip },
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (!inPip) {

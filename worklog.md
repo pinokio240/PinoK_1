@@ -25324,3 +25324,15 @@ PiP-переходе пересоздавалось и теряло Surface → 
 Фикс: VideoPipActivity — setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW)
 в onCreate и onNewIntent ПЕРЕД присваиванием player (TextureView надёжно
 переносится в PiP-окно).
+
+## 2026-12-02 — PiP: фикс компиляции — TextureView вместо PlayerView.setSurfaceType
+
+## Ошибка сборки
+- PlayerView.setSurfaceType/SURFACE_TYPE_TEXTURE_VIEW в media3 1.8.0 — приватные →
+  Unresolved reference.
+
+## Файл
+- VideoPipActivity.kt: AndroidView factory (onCreate + onNewIntent) теперь создаёт
+  явный TextureView и вызывает публичный Player.setVideoTextureView(textureView)
+  (не путать с PlayerView). Контролы PlayerView (useController) в PiP-активности
+  не используются — верхняя панель (Back/заголовок) уже своя, поэтому потери нет.
