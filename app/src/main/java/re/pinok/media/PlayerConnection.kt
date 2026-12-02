@@ -1520,7 +1520,7 @@ object PlayerConnection {
 
     // ─── Controller listener ───────────────────────────────────────
 
-    private inner class ControllerListener : Player.Listener {
+    private class ControllerListener : Player.Listener {
         // #SPEED-PERSIST (2026-11-24): отслеживаем изменение PlaybackParameters
         // (speed/pitch) от ExoPlayer. Без этого UI не узнавал о смене скорости
         // если она менялась не через setPlaybackSpeed (например, при restore

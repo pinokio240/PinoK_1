@@ -25381,3 +25381,18 @@ PiP-переходе пересоздавалось и теряло Surface → 
 ## Проверка
 - Финальный субагент подтвердил: блокеров нет, все 9 файлов компилируются.
 - Gradle не запускался (правило проекта) — пользователь собирает сам.
+
+## 2026-12-02 — Исправление ошибок компиляции (повторная сборка)
+
+## Ошибки (после compileDebugKotlin)
+1. PlayerConnection.kt:1523 — Modifier 'inner' not applicable inside 'standalone object'.
+   Причина: PlayerConnection — object (singleton), inner вложенному классу не нужен.
+   Фикс: вернул private class ControllerListener (без inner).
+2. VideoPipActivity.kt:719 — Unresolved reference 'setSize'.
+   Причина: PictureInPictureParams.Builder.setSize НЕ существует в Android API (метод
+   выдуман миграцией #PIP-SIZE). Фикс: setSourceRectHint(Rect) под API 26+ guard +
+   setAspectRatio(Rational) под API 31+ guard (реальные методы).
+
+## Проверка
+- Скобки сбалансированы; PlayerConnection, VideoPipActivity — компилируемы статически.
+- Gradle не запускался (правило проекта) — пользователь собирает сам.

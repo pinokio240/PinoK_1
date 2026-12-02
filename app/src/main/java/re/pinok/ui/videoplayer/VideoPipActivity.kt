@@ -715,10 +715,19 @@ class VideoPipActivity : ComponentActivity() {
             }
             val w = (widthPx * percent / 100f).toInt().coerceAtLeast(1)
             val h = (heightPx * percent / 100f).toInt().coerceAtLeast(1)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                builder.setSize(w, h)
-            } else {
+            // У PictureInPictureParams.Builder НЕТ метода setSize(Rational) — это
+            // выдумка прошлой миграции; метод отсутствует в android.app API на любом
+            // уровне. Реальный механизм задания формы/области окна:
+            //   - API 26+ (O): setSourceRectHint(Rect) — область окна при переходе
+            //     в PiP (на 12+ эти bounds также используются для exit-анимации);
+            //   - API 31+ (S): setAspectRatio(Rational) — корректировка соотношения
+            //     сторон окна под выбранный размер.
+            // API 24-25: поддерживаем только >= O (minSdk 24), ниже ничего не трогаем.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 builder.setSourceRectHint(Rect(0, 0, w, h))
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setAspectRatio(android.util.Rational(w, h))
             }
             AppLog.i(TAG, "applyPipSize: $percent% -> ${w}x$h")
         } catch (e: Exception) {
