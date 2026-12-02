@@ -25401,3 +25401,12 @@ PiP-переходе пересоздавалось и теряло Surface → 
 - VideoPipActivity.kt:702 — «Elvis operator (?:) always returns the left operand of
   non-nullable type 'WindowManager'». getSystemService(WINDOW_SERVICE) контрактно
   не-null → убран лишний ?: return (прямое приведение).
+
+## 2026-12-02 — Размер PIP: пропорционально относительно сторон (sqrt)
+- Жалоба: при смене процента менялись и ширина и высота (линейно, давало 2.25x
+  площади на 150% и no-op setAspectRatio). Решение пользователя: «пропорционально
+  относительно сторон».
+- Фикс (VideoPipActivity.applyPipSize): scale = sqrt(percent/100) — обе оси
+  масштабируются одинаково, пропорции экрана сохраняются, площадь меняется ровно
+  на percent/100 (150% => 1.5x площади, ~22% по оси). setAspectRatio теперь осмыслен.
+- Комментарий #PIP-SIZE-SEMANTICS документирует поведение.

@@ -693,7 +693,8 @@ class VideoPipActivity : ComponentActivity() {
     //   - API 31+ (S): PictureInPictureParams.Builder.setSize(width, height) — px;
     //   - API 26-30: только setSourceRectHint(Rect) — область экрана, из которой
     //     система строит PiP (окно приблизительно соответствует прямоугольнику).
-    // Масштабируем полный размер рабочей области экрана на percent/100.
+    // Масштабируем полную рабочую область экрана так, чтобы площадь окна менялась
+    // на percent/100 (см. #PIP-SIZE-SEMANTICS ниже), сохраняя пропорции экрана.
     private fun applyPipSize(builder: PictureInPictureParams.Builder) {
         val percent = ((applicationContext as? SovaApp)?.prefsSnapshot
             ?.pipSizePercent ?: 100).coerceIn(30, 150)
@@ -715,8 +716,17 @@ class VideoPipActivity : ComponentActivity() {
                 widthPx = size.x
                 heightPx = size.y
             }
-            val w = (widthPx * percent / 100f).toInt().coerceAtLeast(1)
-            val h = (heightPx * percent / 100f).toInt().coerceAtLeast(1)
+            // #PIP-SIZE-SEMANTICS: процент = ДОЛЯ ПЛОЩАДИ окна относительно
+            // размера по умолчанию (100%). Чтобы окно при сохранении пропорций
+            // экрана меняло ВИДИМУЮ площадь ровно на percent/100 (напр. 150% =>
+            // 1.5 раза площадь, ~22% по каждой оси), применяем КВАДРАТНЫЙ КОРЕНЬ
+            // из процента к обеим осям: area ∝ scale², area%/100 = (scale)².
+            // Линейное же значение процента к обеим осям давало бы 2.25x площади
+            // на 150% (резкий прыжок) и не меняло бы соотношение сторон — то есть
+            // setAspectRatio на API 31+ становился бы no-op (соотношение экрана).
+            val scale = kotlin.math.sqrt(percent / 100.0)
+            val w = (widthPx * scale).toInt().coerceAtLeast(1)
+            val h = (heightPx * scale).toInt().coerceAtLeast(1)
             // У PictureInPictureParams.Builder НЕТ метода setSize(Rational) — это
             // выдумка прошлой миграции; метод отсутствует в android.app API на любом
             // уровне. Реальный механизм задания формы/области окна:
