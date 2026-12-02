@@ -25307,3 +25307,20 @@ messages.getByConversationMessageId.
 ## Проверка на устройстве
 - Включённый тумблер + пришедшее сообщение → диалог всплывает наверх.
 - Перетащенные вручную диалоги (без новых сообщений) остаются на своих местах.
+
+## 2026-12-02 — Фикс read receipts (ложные ✓✓) + фикс PiP (чёрный экран)
+
+## 1) Read receipts: «собеседник просмотрел» для непрочитанного
+Корень: isReadUpTo сравнивал conversationMessageId (cmid, локальный маленький)
+с ev.upToMsgId, но при legacy lp_version=3 в LongPoll code 6/7 приходит message_id
+(глобальный большой) → cmid <= message_id почти всегда true → все исходящие
+помечались прочитанными (✓✓) при любом ReadOutbox (в т.ч. backfill/reconnect).
+Фикс: isReadUpTo(msg, upToMsgId) = msg.id > 0 && msg.id <= upToMsgId (по message_id);
+ReadOutbox → только isOut, ReadInbox → только !isOut.
+
+## 2) PiP: звук есть, картинки нет
+Корень: PlayerView рендерил через SurfaceView (отдельное окно), которое при
+PiP-переходе пересоздавалось и теряло Surface → аудио идёт, кадры никуда.
+Фикс: VideoPipActivity — setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW)
+в onCreate и onNewIntent ПЕРЕД присваиванием player (TextureView надёжно
+переносится в PiP-окно).

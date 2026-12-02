@@ -180,6 +180,15 @@ class VideoPipActivity : ComponentActivity() {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
+                            // #PIP-BLACK-SURFACE (2026-12-02): по умолчанию PlayerView
+                            // рендерит через SurfaceView (отдельное окно в иерархии).
+                            // При входе в PiP окно пересоздаётся, SurfaceView теряет
+                            // Surface, ExoPlayer не перепривязывается к новому →
+                            // звук идёт (аудио-renderer продолжает), картинка чёрная.
+                            // TextureView живёт в обычной иерархии views и надёжно
+                            // переносится в PiP-окно — единственная надёжная привязка
+                            // кадров в PiP на всех API 26+.
+                            setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW)
                             this.player = player
                             useController = true
                         }
@@ -291,6 +300,9 @@ class VideoPipActivity : ComponentActivity() {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
+                            // #PIP-BLACK-SURFACE (2026-12-02): см. onCreate — TextureView,
+                            // а не дефолтный SurfaceView, для надёжного рендера в PiP.
+                            setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW)
                             this.player = p
                             useController = true
                         }

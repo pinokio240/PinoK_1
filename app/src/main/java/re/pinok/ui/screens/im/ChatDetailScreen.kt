@@ -536,30 +536,34 @@ private fun hostAudioRendererComposable(
     }
 
 /**
- * Fix #296: проверяет, что сообщение [msg] входит в диапазон «прочитанных
- * до [upToCmid]» для VK LongPoll code 6/7.
+ * Проверяет, что сообщение [msg] входит в диапазон «прочитанных
+ * до [upToMsgId]» для VK LongPoll code 6/7.
  *
- * VK LP code 6 (ReadInbox) и code 7 (ReadOutbox) возвращают в ev[2]
- * conversation_message_id (cmid) — локальный счётчик диалога. Поэтому
- * приоритетно сравниваем по [Message.conversationMessageId].
+ * VK LP code 6 (ReadInbox) и code 7 (ReadOutbox) при lp_version=3 (дефолт)
+ * возвращают в ev[2] MESSAGE_ID (глобальный счётчик), а НЕ
+ * conversation_message_id (cmid). Поэтому сравниваем по [Message.id].
+ * Отрицательные id (optimistic баббл) не считаем прочитанными.
  *
- * Fallback на [Message.id] (message_id) — для старых сообщений без cmid
- * (action-сообщения, сообщения до миграции API 5.x).
+ * Подробности регрессии Fix #296 — в #READ-CMARK-FIX ниже.
  *
  * @param msg       проверяемое сообщение
- * @param upToCmid  cmid из LP event (ev[2])
+ * @param upToMsgId message_id из LP event (ev[2])
  * @return true если сообщение считается прочитанным
  */
-private fun isReadUpTo(msg: Message, upToCmid: Long): Boolean {
-    val cmid = msg.conversationMessageId
-    return if (cmid != null && cmid > 0) {
-        cmid <= upToCmid
-    } else {
-        // Fallback: message_id. Положительные id — реальные серверные.
-        // Отрицательные (optimistic id = -System.currentTimeMillis())
-        // никогда не считаем прочитанными — ждём серверного подтверждения.
-msg.id > 0 && msg.id <= upToCmid
-    }
+private fun isReadUpTo(msg: Message, upToMsgId: Long): Boolean {
+    // #READ-CMARK-FIX (2026-12-02): LongPoll code 6 (ReadInbox) / 7 (ReadOutbox)
+    // при lp_version=3 (дефолт, mode=2) несут в ev[2] МESSAGE_ID (глобальный
+    // счётчик), а НЕ conversation_message_id (cmid). Раньше здесь сравнивался
+    // cmid (маленький локальный счётчик диалога) с пришедшим message_id
+    // (большой глобальный) — условие cmid <= upToMsgId почти всегда true →
+    // ВСЕ исходящие (в т.ч. только что отправленные и непрочитанные) помечались
+    // прочитанными ✓✓. Это и есть баг «пользователь ещё не просмотрел, а у меня
+    // ✓✓». Сравниваем по message_id — он совпадает с семантикой событий и с
+    // out_read (см. FIX-1 BUILD-READMARK-BUBBLE-FIX).
+    // Положительные id — реальные серверные; отрицательные (optimistic,
+    // -System.currentTimeMillis()) никогда не считаем прочитанными — ждём
+    // серверного подтверждения.
+    return msg.id > 0 && msg.id <= upToMsgId
 }
 
 /**
@@ -3922,26 +3926,23 @@ fun ChatDetailScreen(
             // P2.6 + Fix #296: ReadOutbox/ReadInbox — обновляем readState локально
             // без re-fetch. Это даёт мгновенное обновление ✓→✓✓ в UI.
             //
-            // Fix #296 («нет двух галочек когда сообщение просмотрено»):
-            // VK LongPoll code 7 (ReadOutbox) и code 6 (ReadInbox) возвращают
-            // в ev[2] conversation_message_id (cmid), НЕ message_id. Раньше
-            // сравнение было `msg.id <= ev.upToMsgId` — msg.id это message_id
-            // (глобальный счётчик), а ev.upToMsgId это cmid (локальный для
-            // диалога). В 1-1 диалогах message_id ≠ cmid (разные счётчики),
-            // в групповых чатах — тоже. Сравнение никогда не срабатывало →
-            // readState оставался 0 → ✓✓ не появлялись (только ✓).
-            // Теперь сравниваем по cmid (приоритет), с fallback на msg.id для
-            // старых сообщений без cmid.
+            // #READ-CMARK-FIX (2026-12-02): даже на lp_version=3 VK LongPoll
+            // code 7 (ReadOutbox) и code 6 (ReadInbox) несут в ev[2] **message_id**,
+            // поэтому isReadUpTo сравнивает по message_id (не cmid). Сравнение
+            // по cmid здесь было ошибочным: cmid (маленький) <= message_id
+            // (большой) почти всегда true → все исходящие помечались ✓✓ даже
+            // непрочитанные. Сообщение, которое собеседник не смотрел, показывало
+            // «прочитано» — точная жалоба пользователя.
             when (ev) {
                 is LongPollEvent.ReadOutbox -> {
-                    AppLog.d("ChatDetailScreen", "LP ReadOutbox: peer=${ev.peerId} upTo(cmid)=${ev.upToMsgId}")
+                    AppLog.d("ChatDetailScreen", "LP ReadOutbox: peer=${ev.peerId} upTo(msgId)=${ev.upToMsgId}")
                     messages = messages.map { msg ->
                         if (msg.isOut && isReadUpTo(msg, ev.upToMsgId)) msg.copy(readState = 1) else msg
                     }
                     return@collect
                 }
                 is LongPollEvent.ReadInbox -> {
-                    AppLog.d("ChatDetailScreen", "LP ReadInbox: peer=${ev.peerId} upTo(cmid)=${ev.upToMsgId}")
+                    AppLog.d("ChatDetailScreen", "LP ReadInbox: peer=${ev.peerId} upTo(msgId)=${ev.upToMsgId}")
                     messages = messages.map { msg ->
                         if (!msg.isOut && isReadUpTo(msg, ev.upToMsgId)) msg.copy(readState = 1) else msg
                     }
