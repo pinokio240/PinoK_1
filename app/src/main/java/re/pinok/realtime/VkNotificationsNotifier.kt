@@ -20,6 +20,7 @@ import re.pinok.R
 import re.pinok.api.VKApiClient
 import re.pinok.data.local.SovaPrefs
 import re.pinok.util.AppLog
+import re.pinok.util.stripHtmlForPush
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -829,7 +830,8 @@ object VkNotificationsNotifier {
             else -> {
                 val maxLen = (snap.pushPreviewLength.coerceIn(0, 200)).coerceAtMost(50)
                 if (item.parentText.isNotBlank() && maxLen > 0) {
-                    val preview = item.parentText.take(maxLen).replace("\n", " ")
+                    // #PUSH-BR (2026-12-02): чистим HTML от VK (сырой «<br>» в превью).
+                    val preview = stripHtmlForPush(item.parentText).take(maxLen).replace("\n", " ")
                     "$who: $preview${if (item.parentText.length > maxLen) "…" else ""}"
                 } else {
                     who
@@ -996,7 +998,8 @@ object VkNotificationsNotifier {
                 if (item.parentText.isBlank() || maxLen == 0) {
                     actionVerb
                 } else {
-                    val preview = item.parentText.take(maxLen).replace("\n", " ")
+                    // #PUSH-BR (2026-12-02): чистим HTML от VK (сырой «<br>» в превью).
+                    val preview = stripHtmlForPush(item.parentText).take(maxLen).replace("\n", " ")
                     val suffix = if (item.parentText.length > maxLen) "…" else ""
                     "$actionVerb: $preview$suffix"
                 }

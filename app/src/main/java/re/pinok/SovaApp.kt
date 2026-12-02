@@ -3061,7 +3061,9 @@ class SovaApp : Application(), SingletonImageLoader.Factory, CallsDependencies, 
         // 2. Текст сообщения — приоритет, если есть (даже с вложением — VK
         //    обычно отдаёт caption в text, а photo в attachType).
         if (realText.isNotBlank()) {
-            val base = realText.take(200).replace("\n", " ").trim()
+            // #PUSH-BR (2026-12-02): VK text может содержать HTML (<br>) —
+            // чистим до плэйн-текста, чтобы в пуше не светился сырой «<br>».
+            val base = re.pinok.util.stripHtmlForPush(realText).take(200).replace("\n", " ").trim()
             // Если есть reply — добавляем контекст «↩ Ответ: <превью>».
             return if (event.replyMessagePreview != null && event.replyMessagePreview != "<вложение>") {
                 "↩ Ответ: $base"

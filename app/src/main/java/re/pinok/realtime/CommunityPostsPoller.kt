@@ -31,6 +31,7 @@ import re.pinok.data.local.SovaPrefs
 import re.pinok.data.model.Post
 import re.pinok.ui.MainActivity
 import re.pinok.util.AppLog
+import re.pinok.util.stripHtmlForPush
 import java.util.concurrent.TimeUnit
 
 /**
@@ -326,7 +327,8 @@ class CommunityPostsPoller(
                 if (maxLen == 0) {
                     ""
                 } else {
-                    val p = rawText.replace("\n", " ").take(maxLen)
+                    // #PUSH-BR (2026-12-02): чистим HTML от VK (сырой «<br>» в превью).
+                    val p = stripHtmlForPush(rawText).replace("\n", " ").take(maxLen)
                     if (rawText.length > maxLen) "$p…" else p
                 }
             }

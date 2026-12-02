@@ -204,6 +204,40 @@ fun linkifyVkText(
 }
 
 /**
+ * #PUSH-BR (2026-12-02): чистит VK-текст от HTML-тегов для тел уведомлений.
+ *
+ * VK API отдаёт текст постов/сообщений с HTML-разметкой: перенос строки —
+ * `<br>`, а также `<b>/<i>/<a href=…>/<span>` и т.п. Внутри приложения их
+ * рендерит [linkifyVkText] (Compose-спаны), но в СТРОКОВЫХ телах пушей
+ * (NotificationCompat.setContentText/BigTextStyle) теги попадают в текст как есть
+ * — юзер видит сырой «<br>» в всплывающем уведомлении.
+ *
+ * Превращает строку в плэйн-текст:
+ *  - `<br>`, `<br/>`, `<br />`, а также `<p>/</p>/<div>/</div>` → перенос строки
+ *    `\n` (вызывающий может сжать в пробел через `.replace("\n"," ")` под превью);
+ *  - прочие HTML-теги → удаляются;
+ *  - частые HTML-entity (`&amp;`, `&lt;`, `&gt;`, `&nbsp;`, `&quot;`, `&#39;`, `&#34;`)
+ *    → раскодируются.
+ *
+ * VK inline-токены (`[id|Имя]`, `[#alias|текст|url]`) НЕ трогаются — это не HTML,
+ * их рендерит [linkifyVkText]; в теле пуша они остаются как есть (превью-строка).
+ */
+fun stripHtmlForPush(text: String): String {
+    if (text.isEmpty()) return text
+    var s = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE).replace(text, "\n")
+    s = Regex("</?\\s*(p|div)(\\s[^>]*)?/?>", RegexOption.IGNORE_CASE).replace(s, "\n")
+    s = Regex("<[^>]+>", RegexOption.IGNORE_CASE).replace(s, "")
+    s = s.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#34;", "\"")
+    return s
+}
+
+/**
  * FIX-A: canonical VK profile URL для mention-fallback (когда [linkifyVkText]
  * вызвана БЕЗ onMentionClick). id>0 → `https://vk.com/id…` (пользователь),
  * id<0 → `https://vk.com/club…` (сообщество). URL проходит через openUrlExternal
