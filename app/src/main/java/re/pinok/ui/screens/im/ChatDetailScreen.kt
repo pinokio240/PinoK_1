@@ -1469,7 +1469,12 @@ fun ChatDetailScreen(
                 }
             } catch (e: Exception) {
                 AppLog.e("ChatDetailScreen", "sendVoice error", e)
-                scope.launch { errorText = "Ошибка отправки голосового" }
+                // #SEND-ERR-VISIBLE: при непустой истории errorText не рендерится
+                // (см. рендер ~5299) — дублируем ошибку Toast'ом, чтобы сбой был виден.
+                scope.launch {
+                    errorText = "Ошибка отправки голосового"
+                    Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
+                }
             } finally {
                 file.delete()
                 voiceAmplitudes.clear()
@@ -1505,7 +1510,11 @@ fun ChatDetailScreen(
                 }
             } catch (e: Exception) {
                 AppLog.e("ChatDetailScreen", "sendPendingVoice error", e)
-                scope.launch { errorText = "Ошибка отправки голосового" }
+                // #SEND-ERR-VISIBLE: дубль Toast'ом (errorText скрыт при непустой истории).
+                scope.launch {
+                    errorText = "Ошибка отправки голосового"
+                    Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
+                }
             } finally {
                 file.delete()
                 voiceAmplitudes.clear()
@@ -3134,11 +3143,15 @@ fun ChatDetailScreen(
                                 pendingPhotos = failedPhotos
                                 val okCount = photos.size - failedPhotos.size
                                 errorText = "Отправлено $okCount из ${photos.size} фото. ${failedPhotos.size} не удалось — нажмите «Отправить» для повтора"
+                                // #SEND-ERR-VISIBLE: дубль Toast'ом (errorText скрыт при непустой истории).
+                                Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
                                 AppLog.w("ChatDetailScreen", "#MULTI-PHOTO-FIX: partial success — ${failedPhotos.size}/${photos.size} photos failed, restored to pending")
                             }
                         } else {
                             AppLog.w("ChatDetailScreen", "batch send failed (msgId=$msgId)")
                             errorText = "Не удалось отправить вложения"
+                            // #SEND-ERR-VISIBLE: дубль Toast'ом (errorText скрыт при непустой истории).
+                            Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
                             pendingPhotos = photos
                             pendingFiles = pfiles
                             vkAttachments = vkAtts // MULTI-SELECT-ATTACH: restore VK-превью.
@@ -3163,6 +3176,8 @@ fun ChatDetailScreen(
                     } else if (!authFailed) {
                         AppLog.w("ChatDetailScreen", "batch: no attachments uploaded")
                         errorText = "Не удалось загрузить вложения (VK отклонил)"
+                        // #SEND-ERR-VISIBLE: дубль Toast'ом (errorText скрыт при непустой истории).
+                        Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
                         pendingPhotos = photos
                         pendingFiles = pfiles
                         vkAttachments = vkAtts // MULTI-SELECT-ATTACH: restore VK-превью.
@@ -3171,6 +3186,8 @@ fun ChatDetailScreen(
                 } catch (e: Exception) {
                     AppLog.e("ChatDetailScreen", "batch send error", e)
                     errorText = "Ошибка отправки: ${e.message}"
+                    // #SEND-ERR-VISIBLE: дубль Toast'ом (errorText скрыт при непустой истории).
+                    Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
                     pendingPhotos = photos
                     pendingFiles = pfiles
                     vkAttachments = vkAtts // MULTI-SELECT-ATTACH: restore VK-превью.
@@ -3213,6 +3230,8 @@ fun ChatDetailScreen(
         if (replyTarget != null && replyTarget.conversationMessageId == null) {
             errorText = "Не удалось сослаться на это сообщение (устаревший формат). " +
                 "Попробуйте обновить чат: потяните вниз для загрузки."
+            // #SEND-ERR-VISIBLE: дубль Toast'ом (errorText скрыт при непустой истории).
+            Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
             AppLog.w("ChatDetailScreen", "reply skipped: cmid is null for msg id=${replyTarget.id}")
             return
         }
@@ -3272,8 +3291,12 @@ fun ChatDetailScreen(
                     // #IM-CHANNEL-FIX (56-b-3): в wall-режиме errorText не рендерится
                     // (контент = wall-лента) — дублируем честный текст Toast'ом,
                     // иначе отказ канала остаётся невидимым.
+                    // #SEND-ERR-VISIBLE: для deny-ветки Toast уже есть ниже (не дублируем);
+                    // для generic — дубль Toast'ом, т.к. errorText скрыт при непустой истории.
                     if (isChannelWriteDeny) {
                         Toast.makeText(ctx, errorText, Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
                     }
                     messages = messages.filterNot { it.id == optimistic.id }
                     inputText = text
@@ -3282,6 +3305,8 @@ fun ChatDetailScreen(
             } catch (e: Exception) {
                 AppLog.e("ChatDetailScreen", "send error", e)
                 errorText = "Ошибка отправки: ${e.message}"
+                // #SEND-ERR-VISIBLE: дубль Toast'ом (errorText скрыт при непустой истории).
+                Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
                 // Fix #233 (P1-5): откатываем optimistic и при exception.
                 messages = messages.filterNot { it.id == optimistic.id }
                 inputText = text

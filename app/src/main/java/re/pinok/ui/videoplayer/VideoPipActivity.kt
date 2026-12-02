@@ -686,62 +686,92 @@ class VideoPipActivity : ComponentActivity() {
         return builder.build()
     }
 
-    // #PIP-SIZE (2026-12-02): размер PiP-окна в процентах от экрана (30..150).
-    // Настройка читается из синхронного кэша SovaPrefs (prefsSnapshot, Fix #336),
-    // т.к. buildPipParams() вызывается на main-потоке и не может suspend'ить.
-    // Android не даёт задать произвольный размер PiP-окна напрямую на всех API:
-    //   - API 31+ (S): PictureInPictureParams.Builder.setSize(width, height) — px;
-    //   - API 26-30: только setSourceRectHint(Rect) — область экрана, из которой
-    //     система строит PiP (окно приблизительно соответствует прямоугольнику).
-    // Масштабируем полную рабочую область экрана так, чтобы площадь окна менялась
-    // на percent/100 (см. #PIP-SIZE-SEMANTICS ниже), сохраняя пропорции экрана.
+    // #PIP-SIZE (2026-12-02): «Размер PiP» 30..150%. Читается из синхронного кэша
+    // SovaPrefs (prefsSnapshot, Fix #336), т.к. buildPipParams() вызывается на
+    // main-потоке и не может suspend'ить.
+    //
+    // #PIP-SIZE-PLATFORM-LIMITS — честные границы Android (см. AOSP
+    // PictureInPictureParams.java и wm/shell/pip/PipSizeSpecHandler.java):
+    //   - public API НЕ содержит PictureInPictureParams.Builder.setSize(...) на
+    //     любом API. Абсолютный размер PiP-окна приложению задать нельзя.
+    //   - Размер окна Android выводит САМ из setAspectRatio(): max ширина = короткая
+    //     грань экрана (short edge), высота = maxWidth/ratio (обе оси связаны ratio).
+    //     Поэтому «растянуть» обе оси сколь угодно нельзя — ширина упирается в кап.
+    //   - setSourceRectHint() управляет ТОЛЬКО анимацией входа/выхода (кроп-регион),
+    //     а не размером постоянного окна. На API 26-30 постоянный размер вообще не
+    //     меняется приложением; на 31+ единственный входной параметр размера — ratio.
+    //
+    // БАГ-ФИКС (причина жалобы «меняется только высота»): раньше w и h масштабиро-
+    // вались ОДНИМ множителем sqrt(percent/100), поэтому w/h ВСЕГДА равнялся
+    // экранному соотношению — setAspectRatio каждую сессию получал одну и ту же
+    // константу (no-op), и система считала одинаковый размер окна при любом проценте;
+    // реагировал лишь sourceRectHint (переход), что читалось как «высота меняется,
+    // ширина нет».
     private fun applyPipSize(builder: PictureInPictureParams.Builder) {
         val percent = ((applicationContext as? SovaApp)?.prefsSnapshot
             ?.pipSizePercent ?: 100).coerceIn(30, 150)
-        if (percent == 100) return  // системный размер по умолчанию — не трогаем
+        // 100% НЕ выходим рано: на 31+ всё равно надо передать реальные пиксели
+        // видео в setAspectRatio, чтобы окно было ровно под контент (без системных
+        // letterbox-полос) — это официальный рекомендованный паттерн.
+        val wm = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        val widthPx: Int
+        val heightPx: Int
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            widthPx = bounds.width()
+            heightPx = bounds.height()
+        } else {
+            val size = android.graphics.Point()
+            wm.defaultDisplay.getRealSize(size)
+            widthPx = size.x
+            heightPx = size.y
+        }
         try {
-            // WINDOW_SERVICE контрактно возвращает не-null WindowManager — прямое
-            // приведение без elvis (warning «?: always returns left operand»).
-            val wm = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
-            val widthPx: Int
-            val heightPx: Int
-            @Suppress("DEPRECATION")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val bounds = wm.currentWindowMetrics.bounds
-                widthPx = bounds.width()
-                heightPx = bounds.height()
-            } else {
-                val size = android.graphics.Point()
-                wm.defaultDisplay.getRealSize(size)
-                widthPx = size.x
-                heightPx = size.y
-            }
-            // #PIP-SIZE-SEMANTICS: процент = ДОЛЯ ПЛОЩАДИ окна относительно
-            // размера по умолчанию (100%). Чтобы окно при сохранении пропорций
-            // экрана меняло ВИДИМУЮ площадь ровно на percent/100 (напр. 150% =>
-            // 1.5 раза площадь, ~22% по каждой оси), применяем КВАДРАТНЫЙ КОРЕНЬ
-            // из процента к обеим осям: area ∝ scale², area%/100 = (scale)².
-            // Линейное же значение процента к обеим осям давало бы 2.25x площади
-            // на 150% (резкий прыжок) и не меняло бы соотношение сторон — то есть
-            // setAspectRatio на API 31+ становился бы no-op (соотношение экрана).
+            // #PIP-SIZE-SOURCE-RECT: область входа/выхода масштабируем от ЦЕНТРА
+            // экрана (а не от (0,0)) на sqrt(percent/100) — обе оси перехода
+            // участвуют симметрично. Работает на всех O+; на API 26-30 это
+            // ЕДИНСТВЕННЫЙ видимый эффект настройки (персистентный размер там
+            // не меняется приложением в принципе).
             val scale = kotlin.math.sqrt(percent / 100.0)
-            val w = (widthPx * scale).toInt().coerceAtLeast(1)
-            val h = (heightPx * scale).toInt().coerceAtLeast(1)
-            // У PictureInPictureParams.Builder НЕТ метода setSize(Rational) — это
-            // выдумка прошлой миграции; метод отсутствует в android.app API на любом
-            // уровне. Реальный механизм задания формы/области окна:
-            //   - API 26+ (O): setSourceRectHint(Rect) — область окна при переходе
-            //     в PiP (на 12+ эти bounds также используются для exit-анимации);
-            //   - API 31+ (S): setAspectRatio(Rational) — корректировка соотношения
-            //     сторон окна под выбранный размер.
-            // API 24-25: поддерживаем только >= O (minSdk 24), ниже ничего не трогаем.
+            val sw = (widthPx * scale).toInt().coerceAtLeast(1)
+            val sh = (heightPx * scale).toInt().coerceAtLeast(1)
+            val left = ((widthPx - sw) / 2).coerceAtLeast(0)
+            val top = ((heightPx - sh) / 2).coerceAtLeast(0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                builder.setSourceRectHint(Rect(0, 0, w, h))
+                builder.setSourceRectHint(Rect(left, top, left + sw, top + sh))
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                builder.setAspectRatio(android.util.Rational(w, h))
+
+            // #PIP-SIZE-ASPECT (только API 31+): размер окна система выводит
+            // ИЗ setAspectRatio. Процент отображаем в СООТНОШЕНИЕ окна, чтобы обе
+            // оси пересчитывались вместе:
+            //   100% -> реальные пиксели видео (окно точно под контент, кадр не
+            //          искажается и не letterbox'ится системой);
+            //   >100% -> ratio стремится к 1:1 («квадратнее» => окно выше/крупнее
+            //          в пределах капа, короткая грань), высота растёт сильнее;
+            //   <100% -> ratio шире/площе (окно мельче по обеим осям).
+            // Вне bounds [1:2.39..2.39:1] система может выбросить исключение
+            // (isValidPictureInPictureAspectRatio) — поэтому clamp'им на границы.
+            val video = player?.videoSize
+            val baseW = (video?.width ?: 0).toDouble().coerceAtLeast(1.0)
+            val baseH = (video?.height ?: 0).toDouble().coerceAtLeast(1.0)
+            val baseRatio = if (video != null && video.width > 0 && video.height > 0) {
+                baseW / baseH
+            } else {
+                widthPx.toDouble() / heightPx.toDouble()
             }
-            AppLog.i(TAG, "applyPipSize: $percent% -> ${w}x$h")
+            val t = percent / 100.0
+            val maxRatio = 2.39
+            var ratio = baseRatio * (1.0 / t)
+            ratio = ratio.coerceIn(1.0 / maxRatio, maxRatio)
+            // Rational нормализует дробь сам, поэтому достаточно взять удобный
+            // масштаб (shortest side = 100) — итоговое w:h будет равно ratio.
+            if (ratio < 1.0) {
+                builder.setAspectRatio(android.util.Rational(100, (100.0 / ratio).toInt().coerceAtLeast(1)))
+            } else {
+                builder.setAspectRatio(android.util.Rational((100.0 * ratio).toInt().coerceAtLeast(1), 100))
+            }
+            AppLog.i(TAG, "applyPipSize: $percent% ratio=$ratio srcRect=${left},$top ${left + sw}x${top + sh}")
         } catch (e: Exception) {
             AppLog.w(TAG, "applyPipSize failed: ${e.message}")
         }

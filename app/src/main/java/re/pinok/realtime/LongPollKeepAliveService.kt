@@ -50,8 +50,9 @@ import re.pinok.util.AppLog
  *    загрузки устройства (если есть token/remixsid).
  *  - stop: `MainActivity` при logout (рядом с `LongPollClient.stop()`).
  *
- * Уведомление: IMPORTANCE_LOW (без звука / heads-up), отдельный канал
- * «Фоновая работа». Тап → открывает `MainActivity`.
+ * Уведомление: IMPORTANCE_MIN (silent, #BG-STATUS-ICON-FIX) — не
+ * разворачивается в шторку, остаётся лишь значок в статус-баре. Отдельный
+ * канал «Фоновая работа». Тап → открывает `MainActivity`.
  *
  * Примечание: тип `remoteMessaging` НЕ подпадает под 6-часовой Android 14+
  * timeout на foreground-сервисы (в отличие от `dataSync`/`mediaProcessing`) —
@@ -234,13 +235,18 @@ class LongPollKeepAliveService : Service() {
 
     private fun startForegroundCompat() {
         ensureChannel()
+        // #BG-STATUS-ICON-FIX: silent-канал IMPORTANCE_MIN не разворачивает
+        // уведомление в шторку, но оставляет значок в статус-баре. setSilent +
+        // setOnlyAlertOnce — не мигает, без звука/вибрации.
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("PinoK")
             .setContentText("Получение сообщений в фоне")
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setContentIntent(buildContentIntent())
             .build()
         // Android 14+ (API 34+): foreground service должен стартовать с указанием
@@ -258,14 +264,24 @@ class LongPollKeepAliveService : Service() {
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+        val existing = nm.getNotificationChannel(CHANNEL_ID)
+        // #BG-STATUS-ICON-FIX: на устройствах с прежней версией канал уже создан
+        // с IMPORTANCE_LOW (разворачивается в шторку). Важность канала неизменяема
+        // после создания — удаляем и пересоздаём на IMPORTANCE_MIN, иначе фикс не
+        // применится без сброса данных/переустановки. Канал служебный (silent
+        // keep-alive) — сброс его пользовательских настроек приемлем.
+        if (existing != null && existing.importance != NotificationManager.IMPORTANCE_MIN) {
+            nm.deleteNotificationChannel(CHANNEL_ID)
+        }
         val channel = NotificationChannel(
             CHANNEL_ID,
             CHANNEL_NAME,
-            NotificationManager.IMPORTANCE_LOW,
+            NotificationManager.IMPORTANCE_MIN,
         ).apply {
             description = "Фоновое получение сообщений"
             setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
         }
         nm.createNotificationChannel(channel)
     }

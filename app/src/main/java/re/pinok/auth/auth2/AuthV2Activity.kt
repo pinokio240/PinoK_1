@@ -54,6 +54,7 @@ class AuthV2Activity : ComponentActivity() {
         }.onFailure { e ->
             AppLog.w("AuthV2Activity", "token check failed: ${e.message}")
         }
+
         setContent {
             MaterialTheme {
                 CaptchaDialog()
@@ -121,6 +122,26 @@ class AuthV2Activity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    // #AUTH2-RESULT-FIX (2026-12-02): safety-net. Основная доставка результата —
+    // через onActivityResult (восстановлена переводом launchMode singleTask→singleTop).
+    // Дополнительная страховка на edge-cases (потеря onActivityResult на старых
+    // устройствах / пересоздание AuthActivity): если при возврате на передний план
+    // токен уже валиден (вход прошёл через VkLiteWebViewAuthScreen), завершаем с
+    // RESULT_OK. Двойного запуска нет: после finish() MainActivity покажет главный UI,
+    // а AuthV2Activity открывается только по явному клику на LandingScreen.
+    override fun onResume() {
+        super.onResume()
+        runCatching {
+            if (SovaApp.get(this).tokenStorage.hasValidToken()) {
+                AppLog.i("AuthV2Activity", "onResume: токен уже валиден — завершаем RESULT_OK (safety-net)")
+                setResult(RESULT_OK)
+                finish()
+            }
+        }.onFailure { e ->
+            AppLog.w("AuthV2Activity", "onResume token check failed: ${e.message}")
         }
     }
 }

@@ -2126,24 +2126,33 @@ fun MessagesScreen(
                                 if (fromIdx == toIdx) return@ChatCard
                                 if (fromIdx !in pinnedPeerIdsInOrder.indices) return@ChatCard
                                 if (toIdx !in pinnedPeerIdsInOrder.indices) return@ChatCard
-                                val fromId = pinnedPeerIdsInOrder[fromIdx]
-                                val toId = pinnedPeerIdsInOrder[toIdx]
                                 // Перестраиваем localPinnedOrder: swap fromIdx ↔ toIdx.
-                                val newOrder = pinnedPeerIdsInOrder.toMutableList()
-                                val tmp = newOrder[fromIdx]
-                                newOrder[fromIdx] = newOrder[toIdx]
-                                newOrder[toIdx] = tmp
+                                // Замечание: этот newOrder = только ВИДИМОЕ подмножество
+                                // закреплённых (pinnedPeerIdsInOrder < localPinnedOrder на
+                                // не-дефолтных вкладках/поиске). См. mergeReorder ниже.
+                                val visibleNew = pinnedPeerIdsInOrder.toMutableList()
+                                val tmp = visibleNew[fromIdx]
+                                visibleNew[fromIdx] = visibleNew[toIdx]
+                                visibleNew[toIdx] = tmp
+                                // #DRAG-MERGE-FIX (2026-12-02): РАНЬШЕ писали newOrder
+                                // (только видимые текущей вкладки) → setImPinnedDialogs
+                                // перезаписывал ВСЮ базу, стирая кастомный порядок
+                                // закреплённых чатов других вкладок/поиска. Теперь сливаем
+                                // новый порядок видимых с полным базовым порядком
+                                // (localPinnedOrder): невидимые закреплённые остаются на
+                                // своих местах.
+                                val merged = mergeReorder(localPinnedOrder, visibleNew)
                                 // Fix #392 #IM-LOCAL-PIN: новый порядок закрепления пишется
                                 // в SovaPrefs (source of truth) — снапшот реактивно
                                 // переставит карточки, порядок переживает перезапуск.
                                 scope.launch {
                                     try {
-                                        app.prefs.setImPinnedDialogs(newOrder)
+                                        app.prefs.setImPinnedDialogs(merged)
                                     } catch (e: Exception) {
                                         AppLog.w("MessagesScreen", "#IM-LOCAL-PIN: failed to persist drag reorder: ${e.message}")
                                     }
                                 }
-                                AppLog.d("MessagesScreen", "drag swap: $fromId ↔ $toId (idx $fromIdx ↔ $toIdx)")
+                                AppLog.d("MessagesScreen", "drag swap: ${visibleNew[fromIdx]} ↔ ${visibleNew[toIdx]} (idx $fromIdx ↔ $toIdx)")
                             },
                             // Fix #274: список всех pinned peerId в текущем порядке
                             // (передаём в ChatCard для расчёта порогов swap).
@@ -2175,9 +2184,18 @@ fun MessagesScreen(
                                 val tmp = newOrder[fromIdx]
                                 newOrder[fromIdx] = newOrder[toIdx]
                                 newOrder[toIdx] = tmp
+                                // #DRAG-MERGE-FIX (2026-12-02): РАНЬШЕ писали newOrder
+                                // (только unpinned, видимые текущей вкладки/поиска) →
+                                // setImUnpinnedOrder перезаписывал ВСЮ базу, стирая
+                                // кастомный порядок непиннутых чатов других вкладок.
+                                // Сливаем новый порядок видимых с полным базовым порядком
+                                // (localUnpinnedOrder): невидимые остаются на своих местах.
+                                // Если localUnpinnedOrder пуст (первый drag) — merge
+                                // вернёт просто новый видимый порядок (прежнее поведение).
+                                val merged = mergeReorder(localUnpinnedOrder, newOrder)
                                 scope.launch {
                                     try {
-                                        app.prefs.setImUnpinnedOrder(newOrder)
+                                        app.prefs.setImUnpinnedOrder(merged)
                                     } catch (e: Exception) {
                                         AppLog.w("MessagesScreen", "#PIN-ALL-TABS: failed to persist unpinned reorder: ${e.message}")
                                     }
@@ -3291,4 +3309,32 @@ private fun ChannelOnboardingBlock(
             }
         }
     }
+}
+
+/**
+ * #DRAG-MERGE-FIX (2026-12-02): слить новый порядок ВИДИМОГО подмножества чатов
+ * (visibleNew — результат drag&drop на текущей вкладке/поиске) с полным базовым
+ * порядком (base — кастомный порядок, который уже лежит в prefs и может содержать
+ * чаты, скрытые на текущей вкладке).
+ *
+ * Поведение:
+ *  - невидимые элементы держат свои слоты в базе (остаются «на своих местах»);
+ *  - видимые переставляются между собой ровно в новом порядке visibleNew.
+ *  - если base пуст (первый drag, кастомного порядка ещё нет) — возвращает
+ *    просто visibleNew (прежнее поведение, ничего не теряем).
+ */
+private fun mergeReorder(base: List<Long>, visibleNew: List<Long>): List<Long> {
+    if (base.isEmpty()) return visibleNew
+    val visibleSet = visibleNew.toHashSet()
+    val out = ArrayList<Long>(base.size + visibleNew.size)
+    var vi = 0
+    for (id in base) {
+        if (id in visibleSet) {
+            if (vi < visibleNew.size) out.add(visibleNew[vi++])
+        } else {
+            out.add(id)
+        }
+    }
+    while (vi < visibleNew.size) out.add(visibleNew[vi++])
+    return out.distinct()
 }

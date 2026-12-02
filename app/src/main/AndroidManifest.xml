@@ -362,11 +362,19 @@
             android:theme="@style/Theme.PinoK" />
 
         <!-- #AUTH2: «Авторизация 2» — альтернативный флоу входа (прямой HTTP OAuth, без WebView).
-             Запускается из AuthActivity по тумблеру authV2Enabled. Только ручной вход (не silent). -->
+             Запускается из AuthActivity по тумблеру authV2Enabled. Только ручной вход (не silent).
+             #AUTH2-RESULT-FIX (2026-12-02): launchMode ПЕРЕВЕДЁН singleTask → singleTop.
+             singleTask НЕСОВМЕСТИМ с startActivityForResult: результат через onActivityResult
+             не доставляется вызывающей AuthActivity → после успешного входа токен сохранялся,
+             AuthV2Activity закрывалась, но AuthActivity оставалась на LandingScreen и переход
+             в главный UI происходил только после сворачивания/разворачивания. singleTop
+             (как у работающего OAuthWebViewActivity) возвращает результат корректно.
+             AuthActivity (singleTask) НЕ трогаем — она и так получает результат (singleTask
+             на вызывающей стороне не ломает ActivityResult от registerForActivityResult). -->
         <activity
             android:name=".auth.auth2.AuthV2Activity"
             android:exported="false"
-            android:launchMode="singleTask"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|density|uiMode|navigation"
             android:theme="@style/Theme.PinoK" />
