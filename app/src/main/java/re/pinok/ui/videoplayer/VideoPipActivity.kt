@@ -699,7 +699,9 @@ class VideoPipActivity : ComponentActivity() {
             ?.pipSizePercent ?: 100).coerceIn(30, 150)
         if (percent == 100) return  // системный размер по умолчанию — не трогаем
         try {
-            val wm = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager ?: return
+            // WINDOW_SERVICE контрактно возвращает не-null WindowManager — прямое
+            // приведение без elvis (warning «?: always returns left operand»).
+            val wm = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
             val widthPx: Int
             val heightPx: Int
             @Suppress("DEPRECATION")

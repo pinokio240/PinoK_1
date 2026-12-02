@@ -25396,3 +25396,8 @@ PiP-переходе пересоздавалось и теряло Surface → 
 ## Проверка
 - Скобки сбалансированы; PlayerConnection, VideoPipActivity — компилируемы статически.
 - Gradle не запускался (правило проекта) — пользователь собирает сам.
+
+## 2026-12-02 — Устранение warning в applyPipSize
+- VideoPipActivity.kt:702 — «Elvis operator (?:) always returns the left operand of
+  non-nullable type 'WindowManager'». getSystemService(WINDOW_SERVICE) контрактно
+  не-null → убран лишний ?: return (прямое приведение).
