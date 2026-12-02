@@ -366,6 +366,26 @@ private fun firstAdaptiveUrl(files: Map<String, String>?): String? {
 // а не по URL (у клипов DASH-URL не содержит m3u8/mpd/dash_webm — всё в query).
 private fun firstAdaptiveEntry(files: Map<String, String>?): Pair<String, String>? {
     if (files == null) return null
+    // #LONGVIDEO-DIAG (fix 2026-12-02): для ДЛИННЫХ VK-видео (>30 мин) VK часто
+    // отдаёт ТОЛЬКО адаптивные потоки (hls_ondemand/hls_fmp4/dash), без mp4_*.
+    // «hls_ondemand» в таких случаях нередко содержит ТОТ ЖЕ прогрессивный raw-URL
+    // (не #EXTM3U-плейлист), а mimeFor("hls_ondemand", ...) принудительно считает
+    // его HLS → ExoPlayer читает гигантский raw-поток в поисках #EXTM3U, который
+    // не встречается → вечный STATE_BUFFERING/чёрный экран, даже по Wi-Fi.
+    // Поэтому СНАЧАЛА ищем ключ, чей URL реально похож на манифест (содержит
+    // m3u8/.mpd/dash_webm) — реальный сегментированный HLS (hls_fmp4) стартует
+    // сразу. Эквивалент двухпроходной логики [firstAdaptiveUrl], но с ключом.
+    // Клипы не затрагиваются: у их vkvd526.okcdn.ru/?... URL нет маркера манифеста
+    // в строке (всё в query) → обе прохода сваливаются на прежний first-present.
+    for (key in ADAPTIVE_FALLBACK_KEYS) {
+        val url = files[key]
+        if (url != null && url.isNotBlank() &&
+            (url.contains("m3u8", ignoreCase = true) ||
+                url.contains(".mpd", ignoreCase = true) ||
+                url.contains("dash_webm", ignoreCase = true))) {
+            return key to url
+        }
+    }
     for (key in ADAPTIVE_FALLBACK_KEYS) {
         val url = files[key]
         if (url != null && url.isNotBlank()) return key to url
@@ -382,6 +402,19 @@ private fun formatFallbackUrls(files: Map<String, String>?): List<Pair<String, S
     if (files == null) return emptyList()
     val result = mutableListOf<Pair<String, String>>()
     val seen = mutableSetOf<String>()
+    // #LONGVIDEO-DIAG (fix 2026-12-02): как в [firstAdaptiveEntry] — сначала
+    // адаптивные ключи, чей URL реально похож на манифест (m3u8/.mpd/dash_webm),
+    // затем остальные. Иначе в fallback-цепочке длинного видео первым шёл бы
+    // raw «hls_ondemand» (не #EXTM3U) → ExoPlayer снова вис бы на нём.
+    for (key in ADAPTIVE_FALLBACK_KEYS) {
+        val url = files[key]
+        if (url != null && url.isNotBlank() &&
+            (url.contains("m3u8", ignoreCase = true) ||
+                url.contains(".mpd", ignoreCase = true) ||
+                url.contains("dash_webm", ignoreCase = true)) && seen.add(url)) {
+            result.add(key to url)
+        }
+    }
     for (key in ADAPTIVE_FALLBACK_KEYS) {
         val url = files[key]
         if (url != null && url.isNotBlank() && seen.add(url)) result.add(key to url)
@@ -1266,6 +1299,35 @@ fun VideoPlayerScreen(
             AppLog.w(TAG, "No video URL — ExoPlayer not created (platform=${resolvedVideo.videoPlatform}, player=${resolvedVideo.player?.take(60)})")
             null
         } else {
+            // #LONGVIDEO-DIAG (fix 2026-12-02): для длинных видео (>30 мин, только
+            // адаптивные ключи) логируем полную цепочку выбора источника, чтобы по
+            // logcat понять, какой URL/mime уходит в ExoPlayer и не виснет ли он.
+            val diagFiles = resolvedVideo.files
+            val diagDurationSec = resolvedVideo.duration
+            val diagIsLong = diagDurationSec > 30 * 60
+            val diagOnlyAdaptive = diagFiles != null && diagFiles.none { it.key.startsWith("mp4_") }
+            if (diagIsLong || diagOnlyAdaptive) {
+                val diagAdaptiveKey = adaptiveEntry?.first
+                val diagAdaptiveIsManifest = adaptiveEntry?.second?.let {
+                    it.contains("m3u8", ignoreCase = true) || it.contains(".mpd", ignoreCase = true) ||
+                        it.contains("dash_webm", ignoreCase = true)
+                } ?: false
+                // МИМИК: повторяем mimeKey-логику из блока ниже (без побочных эффектов),
+                // чтобы в логе был точный mime, с которым ExoPlayer создаёт источник.
+                val diagMimeKey: String? = when {
+                    isLocalPlayback -> null
+                    selectedHls && hlsUrl != null -> "hls"
+                    else -> qualityOptions.getOrNull(selectedQualityIndex)?.key ?: adaptiveEntry?.first
+                }
+                AppLog.i(
+                    TAG,
+                    "#LONGVIDEO-DIAG url-select video#${resolvedVideo.id} dur=${diagDurationSec}s long=$diagIsLong " +
+                        "onlyAdaptive=$diagOnlyAdaptive selectedHls=$selectedHls hlsUrl=${hlsUrl?.take(40) ?: "null"} " +
+                        "qualityIdx=$selectedQualityIndex opt=${qualityOptions.getOrNull(selectedQualityIndex)?.key ?: "null"} " +
+                        "adaptiveKey=$diagAdaptiveKey adaptiveIsManifest=$diagAdaptiveIsManifest " +
+                        "mimeKey=$diagMimeKey mime=${mimeFor(diagMimeKey, url)} files=${diagFiles?.keys} url=${url.take(60)}"
+                )
+            }
             val uri = Uri.parse(url)
             val mediaItemBuilder = MediaItem.Builder().setUri(uri)
             // #VIDEO-DASH-MIMEBYKEY: MIME по КЛЮЧУ выбранной опции (клипы → точный
@@ -1689,6 +1751,20 @@ fun VideoPlayerScreen(
                         }
 
                         override fun onPlaybackStateChanged(state: Int) {
+                            // #LONGVIDEO-DIAG (fix 2026-12-02): если длинное/адаптивное видео
+                            // зависает в BUFFERING, по этому логу видно состояние на каждом
+                            // переходе (READY/BUFFERING) с позицией и источником.
+                            if (resolvedVideo.duration > 30 * 60 || resolvedVideo.files?.none { it.key.startsWith("mp4_") } == true) {
+                                if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) {
+                                    AppLog.i(
+                                        TAG,
+                                        "#LONGVIDEO-DIAG state video#${resolvedVideo.id} st=$state " +
+                                            "stName=${if (state == Player.STATE_READY) "READY" else "BUFFERING"} " +
+                                            "pos=${self.currentPosition / 1000}s buf=${self.bufferedPosition / 1000}s " +
+                                            "url=${self.currentMediaItem?.localConfiguration?.uri?.toString()?.take(60)}"
+                                    )
+                                }
+                            }
                             if (state == Player.STATE_READY) {
                                 playerError = null
                                 hasStarted = true
