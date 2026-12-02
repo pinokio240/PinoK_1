@@ -332,9 +332,14 @@ private fun mimeFor(key: String?, url: String?): String? {
 // dash_webm / dash_webm_av1 / hls_fmp4. Этот список задаёт порядок стартового
 // (и fallback-при-HLS/DASH) выбора: hls_ondemand → hls → hls_fmp4 → dash_sep →
 // dash_webm → dash_webm_av1 → dash_ondemand → dash.
+// #VK-DASH-PREFERRED (2026-12-02): VK playerConfig androidPreferredFormat="dash",
+// webmCodec="av1". Приоритет DASH > HLS, AV1 > VP9 > generic.
+// Порядок: dash_webm_av1 (AV1, лучшее качество/битрейт) → dash_webm (VP9) →
+// dash_sep (separate audio/video) → dash_ondemand → dash → hls_fmp4 (fMP4,
+// iOS preferred) → hls (classic .ts) → hls_ondemand (часто raw URL, проблемный).
 private val ADAPTIVE_FALLBACK_KEYS: List<String> = listOf(
-    "hls_ondemand", "hls", "hls_fmp4",
-    "dash_sep", "dash_webm", "dash_webm_av1", "dash_ondemand", "dash",
+    "dash_webm_av1", "dash_webm", "dash_sep", "dash_ondemand", "dash",
+    "hls_fmp4", "hls", "hls_ondemand",
 )
 
 // #CLIP-HLS-DASH-START: первый доступный адаптивный (HLS/DASH) URL из files по
@@ -366,23 +371,27 @@ private fun firstAdaptiveUrl(files: Map<String, String>?): String? {
 // а не по URL (у клипов DASH-URL не содержит m3u8/mpd/dash_webm — всё в query).
 private fun firstAdaptiveEntry(files: Map<String, String>?): Pair<String, String>? {
     if (files == null) return null
-    // #LONGVIDEO-DIAG (fix 2026-12-02): для ДЛИННЫХ VK-видео (>30 мин) VK часто
-    // отдаёт ТОЛЬКО адаптивные потоки (hls_ondemand/hls_fmp4/dash), без mp4_*.
-    // «hls_ondemand» в таких случаях нередко содержит ТОТ ЖЕ прогрессивный raw-URL
-    // (не #EXTM3U-плейлист), а mimeFor("hls_ondemand", ...) принудительно считает
-    // его HLS → ExoPlayer читает гигантский raw-поток в поисках #EXTM3U, который
-    // не встречается → вечный STATE_BUFFERING/чёрный экран, даже по Wi-Fi.
-    // Поэтому СНАЧАЛА ищем ключ, чей URL реально похож на манифест (содержит
-    // m3u8/.mpd/dash_webm) — реальный сегментированный HLS (hls_fmp4) стартует
-    // сразу. Эквивалент двухпроходной логики [firstAdaptiveUrl], но с ключом.
-    // Клипы не затрагиваются: у их vkvd526.okcdn.ru/?... URL нет маркера манифеста
-    // в строке (всё в query) → обе прохода сваливаются на прежний first-present.
+    // #VK-DASH-PREFERRED + #LONGVIDEO-DIAG (2026-12-02):
+    // VK playerConfig: androidPreferredFormat="dash", webmCodec="av1".
+    // ADAPTIVE_FALLBACK_KEYS уже отсортирован: dash_webm_av1 → dash_webm →
+    // dash_sep → ... → hls_fmp4 → hls → hls_ondemand.
+    //
+    // Трёхпроходная логика:
+    // 1. DASH манифест (.mpd / dash_webm) — prefer DASH over HLS для длинных видео
+    // 2. HLS манифест (.m3u8) — fallback если DASH нет
+    // 3. Любой доступный адаптивный ключ (для клипов где URL в query)
     for (key in ADAPTIVE_FALLBACK_KEYS) {
         val url = files[key]
         if (url != null && url.isNotBlank() &&
-            (url.contains("m3u8", ignoreCase = true) ||
-                url.contains(".mpd", ignoreCase = true) ||
+            (url.contains(".mpd", ignoreCase = true) ||
                 url.contains("dash_webm", ignoreCase = true))) {
+            return key to url
+        }
+    }
+    for (key in ADAPTIVE_FALLBACK_KEYS) {
+        val url = files[key]
+        if (url != null && url.isNotBlank() &&
+            url.contains("m3u8", ignoreCase = true)) {
             return key to url
         }
     }
@@ -1415,6 +1424,11 @@ fun VideoPlayerScreen(
                 listOf(mediaItemBuilder.build())
             }
             ExoPlayer.Builder(context)
+                // #VK-CHUNKLESS-PREP (2026-12-02): DefaultMediaSourceFactory в
+                // ExoPlayer/Media3 уже использует setAllowChunklessPreparation(true)
+                // по умолчанию для HLS и DASH — воспроизведение начинается БЕЗ
+                // загрузки первого сегмента, только по манифесту. VK playerConfig:
+                // sourceOpenTimeout=3000ms, useManagedMediaSource=true.
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
                 // #VIDEO-NET + #LONGVIDEO-BUFFER: для видео >30мин — увеличенный
                 // maxBuffer (90s Wi-Fi / 120s mobile), меньше ребуферингов на 1-5ч.
