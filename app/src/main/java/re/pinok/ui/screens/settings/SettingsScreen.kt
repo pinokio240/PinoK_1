@@ -3803,6 +3803,16 @@ private fun VideoTab(
                         steps = 23,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
+                    // #PIP-SIZE-PLATFORM-NOTE (2026-12-02): пояснение об ограничении
+                    // на старых Android — размер окна контролируется системой.
+                    Text(
+                        "На Android 12+ (API 31+) размер окна управляется слайдером. " +
+                            "На более старых версиях Android размер окна контролируется " +
+                            "системой — слайдер влияет только на анимацию входа/выхода.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(top = 4.dp, horizontal = 4.dp),
+                    )
                 }
             }
         }
