@@ -36,17 +36,43 @@ class UriStreamRequestBody(
         val input = resolver.openInputStream(uri)
             ?: throw IOException("cannot open input stream for $uri")
         input.use { ins ->
-            val out = sink.outputStream()
-            val buf = ByteArray(BUFFER_SIZE)
-            var written = 0L
-            while (true) {
-                val r = ins.read(buf)
-                if (r == -1) break
-                out.write(buf, 0, r)
-                written += r
-                if (sizeBytes > 0) onProgress?.invoke(written, sizeBytes)
+            // #ATTACH-LENGTH-FIX: OkHttp полагается на то, что writeTo запишет РОВНО
+            // contentLength() байт (заголовок Content-Length). Раньше поток писался
+            // вручную по 8192 без сверки с sizeBytes — если провайдер отдал стрим
+            // короче (лживая/устаревшая колонка OpenableColumns.SIZE, lazy-сервис)
+            // closing multipart-boundary не дописывался и сервер ждал недостающие
+            // байты → вечное зависание/таймаут прикрепления. Теперь пишем ровно
+            // sizeBytes байт (счётчик + отсечка) и при недоборе бросаем IOException,
+            // чтобы OkHttp корректно зафейлил (и ретраи отыграли).
+            if (sizeBytes > 0) {
+                // Пишем РОВНО sizeBytes байт (не больше, не меньше) через sink.
+                // При недоборе — IOException, чтобы OkHttp корректно зафейлил
+                // запрос вместо «зависшего» multipart с недописанным boundary.
+                val buf = ByteArray(BUFFER_SIZE)
+                var written = 0L
+                while (written < sizeBytes) {
+                    val want = kotlin.math.min(BUFFER_SIZE.toLong(), sizeBytes - written).toInt()
+                    val r = ins.read(buf, 0, want)
+                    if (r == -1) {
+                        throw IOException("stream too short: wrote $written of $sizeBytes bytes for $uri")
+                    }
+                    sink.write(buf, 0, r)
+                    written += r
+                    onProgress?.invoke(written, sizeBytes)
+                }
+            } else {
+                // sizeBytes неизвестен → chunked (OkHttp без Content-Length).
+                val buf = ByteArray(BUFFER_SIZE)
+                var total = 0L
+                while (true) {
+                    val r = ins.read(buf)
+                    if (r == -1) break
+                    sink.write(buf, 0, r)
+                    total += r
+                }
+                onProgress?.invoke(total, total)
             }
-            out.flush()
+            sink.flush()
         }
     }
 

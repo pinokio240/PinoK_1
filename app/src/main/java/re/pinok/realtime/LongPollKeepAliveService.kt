@@ -264,15 +264,20 @@ class LongPollKeepAliveService : Service() {
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        // #CRASH-DELETE-CHANNEL-FIX (2026-12-03): НЕЛЬЗЯ вызывать
+        // deleteNotificationChannel, пока сервис foreground — Android бросает
+        // SecurityException "Not allowed to delete channel with a foreground service",
+        // сервис не стартует и приложение падает.
+        // Важность канала неизменяема после создания (Android immutable), а сам
+        // сервис всегда foreground к моменту вызова ensureChannel (onCreate/
+        // onStartCommand уже внутри startForegroundCompat). Поэтому вместо удаления
+        // используем НОВЫЙ ID канала: для существующих установок новый
+        // «bg_keepalive_v2» создаётся с IMPORTANCE_MIN/silent с нуля (чистый способ
+        // накатить новую важность без сброса данных), а старый канал остаётся, но
+        // больше не используется. Канал создаётся только если его ещё нет — уже
+        // существующий никогда не трогаем.
         val existing = nm.getNotificationChannel(CHANNEL_ID)
-        // #BG-STATUS-ICON-FIX: на устройствах с прежней версией канал уже создан
-        // с IMPORTANCE_LOW (разворачивается в шторку). Важность канала неизменяема
-        // после создания — удаляем и пересоздаём на IMPORTANCE_MIN, иначе фикс не
-        // применится без сброса данных/переустановки. Канал служебный (silent
-        // keep-alive) — сброс его пользовательских настроек приемлем.
-        if (existing != null && existing.importance != NotificationManager.IMPORTANCE_MIN) {
-            nm.deleteNotificationChannel(CHANNEL_ID)
-        }
+        if (existing != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
             CHANNEL_NAME,
@@ -298,7 +303,7 @@ class LongPollKeepAliveService : Service() {
 
     companion object {
         private const val TAG = "LongPollKeepAlive"
-        private const val CHANNEL_ID = "bg_keepalive"
+        private const val CHANNEL_ID = "bg_keepalive_v2"
         private const val CHANNEL_NAME = "Фоновая работа"
         private const val NOTIFICATION_ID = 7777
 

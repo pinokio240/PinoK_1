@@ -423,6 +423,56 @@ val LocalAttachmentSelection = staticCompositionLocalOf<AttachmentSelectionState
 private fun reactionEmoji(id: Int): String =
     REACTION_EMOJIS.firstOrNull { it.first == id }?.second ?: "\u2753" // ❓
 
+/**
+ * #EMPTY-MSG-FIX: "визуально пустое" сообщение — не содержит НИ ОДНОГО видимого
+ * символа. isBlank() считает zero-width/invisible/format-юникод (U+200B, U+200D,
+ * U+FEFF, BOM, variation selectors и т.п.) НЕ whitespace → сообщение из таких
+ * символов проходит старый guard `text.isBlank()` и уходит в чат как пустое/мусорное.
+ * Здесь такой инпут трактуется как пустой. Видимые символы (в т.ч. эмодзи, в т.ч.
+ * ZWJ-последовательности эмодзи с U+200D МЕЖДУ видимыми глифами) НЕ затрагиваются.
+ */
+private fun isEffectivelyEmptyMessage(text: String): Boolean {
+    if (text.isBlank()) return true
+    // Уже не пусто по isBlank → смотрим каждый code point: есть ли хоть один видимый.
+    val it = text.codePoints().iterator()
+    while (it.hasNext()) {
+        if (isRenderingChar(it.nextInt())) return false
+    }
+    return true
+}
+
+/** true если code point рисует видимый глиф (буква/цифра/пунктуация/эмодзи/иероглиф
+ *  и т.п.). false для whitespace и невидимых/формат/управляющих code points.
+ *  Эмодзи-ZWJ-последовательности считаются видимыми (содержат видимые глифы). */
+private fun isRenderingChar(cp: Int): Boolean {
+    if (Character.isWhitespace(cp)) return false
+    // Видимые буквенно-цифровые, ASCII-печатные, символы ':'..'~', эмодзи-блоки.
+    if (Character.isLetterOrDigit(cp) || cp in 0x21..0x7E || cp in 0x1F300..0x1FAFF || cp in 0x2600..0x27BF) {
+        return true
+    }
+    // Невидимые/формат/управляющие — глиф не рисуют.
+    return when (cp) {
+        // soft hyphen, combining grapheme joiner, arabic letter mark, nbsp/narrow nbsp,
+        // mongolian vowel separator, zero-width space/non-joiner/joiner/LRM/RLM,
+        // embeddings/overrides, word-joiner/func-app/limiters, BOM/ZWNBSP,
+        // interlinear annotation anchors
+        0x00A0, 0x00AD, 0x034F, 0x061C, 0x07FA, 0x180B, 0x180C, 0x180D, 0x180E,
+        0x200B, 0x200C, 0x200D, 0x200E, 0x200F,
+        0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+        0x2060, 0x2061, 0x2062, 0x2063, 0x2064,
+        0xFEFF, 0xFFF9, 0xFFFA, 0xFFFB -> false
+        else -> when {
+            cp in 0x2000..0x200A -> false                       // en/em/narrow пробелы и т.п.
+            cp in 0x2028..0x202F -> false                       // line/paragraph separators
+            cp in 0xFE00..0xFE0F -> false                       // variation selectors
+            cp in 0xE0000..0xE007F -> false                     // emoji tag chars
+            cp in 0xD800..0xDFFF -> false                       // surrogates (не самостоятельны)
+            cp < 0x20 -> false                                  // control chars
+            else -> true                                        // любой другой рисуемый символ
+        }
+    }
+}
+
 /** #IM-REACTIONS-ASSETS: реакция в чипе/индикаторе. Если известна серверная
  *  картинка (ReactionAssets.assetFor(id).staticUrl) — рисуем AsyncImage,
  *  иначе fallback на unicode-эмодзи из REACTION_EMOJIS. size — размер картинки,
@@ -1748,7 +1798,18 @@ fun ChatDetailScreen(
                     ?: "file"
                 val displayName = rawName.replace(Regex("[^a-zA-Z0-9._\\- а-яА-ЯёЁ()\\[\\]]"), "_")
                     .ifBlank { "file_${System.currentTimeMillis()}" }
+                // #ATTACH-HEIC-FIX: изображение определяем по MIME ИЛИ расширению.
+                // HEIC/HEIF часто приходят с генерик-MIME (application/octet-stream),
+                // из-за чего раньше уходили по docs-пути и VK их отклонял (нет в
+                // whitelist) → файл молча терялся. Теперь такие файлы идут по
+                // photo-пути, а MIME подменяем на image/heic для верного part-расширения.
+                val imgExt = displayName.substringAfterLast('.', "").lowercase()
+                var mimeForSend = mimeFromResolver
                 val isImage = mimeFromResolver?.startsWith("image/") == true
+                    || imgExt in setOf("heic", "heif")
+                if (isImage && mimeFromResolver?.startsWith("image/") != true) {
+                    mimeForSend = if (imgExt == "heif") "image/heif" else "image/heic"
+                }
                 // Fix #297: видеофайлы определяем по MIME или расширению.
                 val isVideo = mimeFromResolver?.startsWith("video/") == true
                     || displayName.substringAfterLast('.', "").lowercase() in setOf(
@@ -1790,7 +1851,7 @@ fun ChatDetailScreen(
                     uri = uri,
                     displayName = displayName,
                     sizeBytes = sizeFromResolver,
-                    mime = mimeFromResolver,
+                    mime = mimeForSend,
                     isImage = isImage,
                     isVideo = isVideo,
                     thumbPath = thumbPath,
@@ -3076,6 +3137,11 @@ fun ChatDetailScreen(
                     // if (!authFailed) — используется ниже после блока (если только
                     // видео + caption → отправить текст отдельным messagesSend).
                     var videoSent = false
+                    // #ATTACH-FILE-RESTORE: файлы (НЕ фото/НЕ видео), которые не
+                    // загрузились — восстанавливаем в pending, как failedPhotos.
+                    // Раньше они молча терялись без restore и сообщения. Видео не
+                    // трогаем — оно уходит отдельным сообщением и не восстанавливается.
+                    val failedFiles = mutableListOf<PendingFileAttachment>()
                     if (!authFailed) {
                         val sharedDocUrl = if (pfiles.any { !it.isImage && !it.isVideo }) {
                             app.apiClient.docsGetMessagesUploadServer(type = "doc")
@@ -3117,7 +3183,8 @@ fun ChatDetailScreen(
                                     scope.launch { showSessionExpiredDialog = true }
                                     break
                                 }
-                                AppLog.w("ChatDetailScreen", "batch file: upload failed for ${pf.displayName} — skip")
+                                AppLog.w("ChatDetailScreen", "batch file: upload failed for ${pf.displayName} — tracked for restore")
+                                failedFiles += pf
                             }
                         }
                     }
@@ -3125,27 +3192,57 @@ fun ChatDetailScreen(
                         app.suppressNextAuthRelaunch = false
                     }
                     if (attachments.isNotEmpty() && !authFailed) {
-                        val attachmentStr = attachments.joinToString(",")
+                        // #ATTACH-LIMIT-FIX: VK messages.send принимает максимум 10
+                        // attachments одним сообщением. Порядок в списке: [vk...][photo...][file...].
+                        // Если суммарно больше 10 — отправляем первые 10, а переполнение
+                        // (файлы, затем фото) восстанавливаем в pending для повторной отправки.
+                        var sendAttachments: List<String> = attachments
+                        var limitRestoredFiles = mutableListOf<PendingFileAttachment>()
+                        var limitRestoredPhotos = mutableListOf<PendingPhoto>()
+                        if (attachments.size > 10) {
+                            val overflow = attachments.size - 10
+                            sendAttachments = attachments.take(10)
+                            // Восстанавливаем с конца: сначала файлы, потом фото, до исчерпания overflow.
+                            // Исключаем already-failed (уже в failedFiles) — чтобы не задвоить их в pending.
+                            val pendingOkFiles = pfiles.filterNot { p2 -> failedFiles.any { it.id == p2.id } }
+                            val withdrawFiles = kotlin.math.min(pendingOkFiles.size, overflow)
+                            if (withdrawFiles > 0) {
+                                limitRestoredFiles = pendingOkFiles.takeLast(withdrawFiles).toMutableList()
+                            }
+                            var remaining = overflow - withdrawFiles
+                            val pendingOkPhotos = photos.filterNot { p2 -> failedPhotos.any { it.id == p2.id } }
+                            val withdrawPhotos = kotlin.math.min(pendingOkPhotos.size, remaining)
+                            if (withdrawPhotos > 0) {
+                                limitRestoredPhotos = pendingOkPhotos.takeLast(withdrawPhotos).toMutableList()
+                            }
+                            AppLog.w("ChatDetailScreen", "batch: truncated $overflow attachments (limit 10) — $withdrawFiles files, $withdrawPhotos photos restored")
+                        }
+                        val attachmentStr = sendAttachments.joinToString(",")
                         val msgId = if (caption.isNotBlank()) {
                             app.apiClient.sendWithAttachment(peerId, attachmentStr, caption)
                         } else {
                             app.apiClient.sendWithAttachment(peerId, attachmentStr)
                         }
                         if (msgId > 0) {
-                            AppLog.i("ChatDetailScreen", "batch sent: ${attachments.size} attachments (msgId=$msgId)")
+                            AppLog.i("ChatDetailScreen", "batch sent: ${sendAttachments.size} attachments (msgId=$msgId)")
                             // #UPLOAD-STREAM: temp-файлов больше нет — чистить нечего.
                             reloadMessages()
                             // #MULTI-PHOTO-FIX: partial success — часть фото не загрузилась.
                             // Раньше они тихо терялись (пользователь видел «отправилось
                             // только одно» без объяснений). Теперь восстанавливаем failedPhotos
                             // в pending + показываем сколько удалось/не удалось.
-                            if (failedPhotos.isNotEmpty()) {
-                                pendingPhotos = failedPhotos
-                                val okCount = photos.size - failedPhotos.size
-                                errorText = "Отправлено $okCount из ${photos.size} фото. ${failedPhotos.size} не удалось — нажмите «Отправить» для повтора"
+                            val restoredAll = limitRestoredPhotos + limitRestoredFiles
+                            if (failedPhotos.isNotEmpty() || failedFiles.isNotEmpty() || restoredAll.isNotEmpty()) {
+                                pendingPhotos = failedPhotos + limitRestoredPhotos
+                                pendingFiles = failedFiles + limitRestoredFiles
+                                val sentCount = sendAttachments.size
+                                val failCount = failedPhotos.size + failedFiles.size
+                                val tail = if (limitRestoredPhotos.isNotEmpty() || limitRestoredFiles.isNotEmpty())
+                                    " (ещё ${restoredAll.size} — лимит 10)" else ""
+                                errorText = "Отправлено $sentCount вложений, $failCount не удалось$tail — нажмите «Отправить» для повтора"
                                 // #SEND-ERR-VISIBLE: дубль Toast'ом (errorText скрыт при непустой истории).
                                 Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
-                                AppLog.w("ChatDetailScreen", "#MULTI-PHOTO-FIX: partial success — ${failedPhotos.size}/${photos.size} photos failed, restored to pending")
+                                AppLog.w("ChatDetailScreen", "#ATTACH-FILE-RESTORE: partial success — ${failedPhotos.size} photos, ${failedFiles.size} files, ${restoredAll.size} limit-restored")
                             }
                         } else {
                             AppLog.w("ChatDetailScreen", "batch send failed (msgId=$msgId)")
@@ -3199,7 +3296,22 @@ fun ChatDetailScreen(
             }
             return
         }
-        if (text.isBlank() || sending) return
+        // #EMPTY-MSG-FIX: блокируем визуально пустое сообщение — не только пробелы/
+        // переводы строк (isBlank), но и zero-width/invisible-юникод (U+200B, U+FEFF,
+        // variation selectors и т.п.), который isBlank() НЕ ловит и раньше уходил в чат
+        // как «пустое/мусорное» сообщение. Сюда попадают только чистые текстовые
+        // отправки: ветки с вложениями (photos/files/vkAttachments) обрабатываются выше
+        // и возвращаются раньше, а голосовое/стикер идут через свои функции
+        // (sendPendingVoice/sendSticker) мимо doSend — они НЕ задеты.
+        if (isEffectivelyEmptyMessage(text) || sending) {
+            if (text.isNotBlank() && !sending) {
+                // Видимость была (не рамка «пустое поле», а невидимые символы) →
+                // подскажем юзеру один раз, редко.
+                Toast.makeText(ctx, "Сообщение пустое", Toast.LENGTH_SHORT).show()
+                AppLog.w("ChatDetailScreen", "send blocked: message has no visible content (len=${text.length})")
+            }
+            return
+        }
         val editId = editingMsgId
         if (editId != null) {
             // Редактирование.
@@ -4914,7 +5026,7 @@ fun ChatDetailScreen(
                                 editingMsgId != null -> SendButtonState.EDIT
                                 sending || uploading -> SendButtonState.LOADING
                                 inputText.length > MSG_TEXT_LIMIT -> SendButtonState.LIMIT
-                                inputText.isNotBlank() || pendingFiles.isNotEmpty() || pendingPhotos.isNotEmpty() || vkAttachments.isNotEmpty() -> SendButtonState.SUBMIT
+                                !isEffectivelyEmptyMessage(inputText) || pendingFiles.isNotEmpty() || pendingPhotos.isNotEmpty() || vkAttachments.isNotEmpty() -> SendButtonState.SUBMIT
                                 else -> SendButtonState.MIC
                             }
                             when (sendState) {
@@ -4953,7 +5065,7 @@ fun ChatDetailScreen(
                                         tint = MaterialTheme.colorScheme.primary)
                                 }
                             }
-                        } else if (inputText.isNotBlank() || editingMsgId != null || pendingFiles.isNotEmpty() || pendingPhotos.isNotEmpty() || vkAttachments.isNotEmpty()) {
+                        } else if (!isEffectivelyEmptyMessage(inputText) || editingMsgId != null || pendingFiles.isNotEmpty() || pendingPhotos.isNotEmpty() || vkAttachments.isNotEmpty()) {
                             IconButton(
                                 onClick = { doSend() },
                                 enabled = !sending && !uploading,
