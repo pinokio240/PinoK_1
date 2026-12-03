@@ -3835,12 +3835,18 @@ private fun VideoTab(
                         steps = 23,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    // #PIP-SIZE-PLATFORM-NOTE: пояснение об ограничении.
+                    // #PIP-SIZE-SYSTEM-NOTE: размер окна PiP преимущественно
+                    // контролируется системой Android. У приложения нет API абсолютного
+                    // размера — на новых версиях доступен лишь частичный эффект через
+                    // соотношение сторон (setAspectRatio), на старых — размер полностью
+                    // задаёт система. Поэтому настройка даёт ограниченный результат,
+                    // и это не является ошибкой приложения.
                     Text(
-                        "На Android 12+ (API 31+) размер окна управляется соотношением " +
-                            "сторон (setAspectRatio). На более старых версиях Android размер " +
-                            "окна контролируется системой. VK web также не управляет размером " +
-                            "PiP (disablePiPResizeHandling: true в player config).",
+                        "Размер окна PiP в основном задаёт система Android, а не приложение. " +
+                            "На старых версиях Android размер полностью контролирует система, " +
+                            "на новых (Android 12+, API 31+) доступен лишь частичный эффект через " +
+                            "соотношение сторон. Поэтому эта настройка влияет на размер окна " +
+                            "ограниченно — это нормальное поведение, а не ошибка приложения.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         modifier = Modifier.padding(top = 4.dp).padding(horizontal = 4.dp),
