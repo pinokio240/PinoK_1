@@ -3843,7 +3843,7 @@ private fun VideoTab(
                             "PiP (disablePiPResizeHandling: true в player config).",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(top = 4.dp, horizontal = 4.dp),
+                        modifier = Modifier.padding(top = 4.dp).padding(horizontal = 4.dp),
                     )
                 }
             }
