@@ -1801,8 +1801,7 @@ fun VideoPlayerScreen(
                                 tracks.groups.forEach { group ->
                                     for (i in 0 until group.length) {
                                         val fmt = group.getTrackFormat(i)
-                                        if (fmt != null &&
-                                            group.isTrackSelected(i) &&
+                                        if (group.isTrackSelected(i) &&
                                             fmt.sampleMimeType?.startsWith("video/") == true
                                         ) {
                                             val h = fmt.height
