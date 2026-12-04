@@ -51,6 +51,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 // #PIP-TEXTUREVIEW (2026-12-02): явный TextureView для рендера в PiP —
 // PlayerView не даёт публичного setSurfaceType в media3 1.8.0.
 import android.view.TextureView
@@ -506,6 +508,23 @@ class VideoPipActivity : ComponentActivity() {
         }
         val exo = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            // #VIDEO-JITTER-DIAG (2026-12-04): PiP-плеер, как и главный, раньше шёл
+            // на дефолтном DefaultTrackSelector/BandwidthMeter — агрессивный ABR без
+            // гистерезиса + свежий DefaultBandwidthMeter (~1 Мбит/с) при каждом
+            // пересоздании плеера = «скачки качества в PiP». Теперь кастомный
+            // DefaultTrackSelector + ОБЩИЙ BandwidthMeter (см. VideoPlayerConfig).
+            .setTrackSelector(
+                DefaultTrackSelector(
+                    this,
+                    AdaptiveTrackSelection.Factory(
+                        /* minDurationForQualityIncreaseMs = */ 12_000,
+                        /* maxDurationForQualityDecreaseMs = */ 25_000,
+                        /* minTimeBetweenBufferReevaluationMs = */ 3_000,
+                        /* bandwidthFraction = */ 0.9f,
+                    ),
+                )
+            )
+            .setBandwidthMeter(VideoPlayerConfig.sharedVideoBandwidthMeter())
             // #VIDEO-NET + #LONGVIDEO-BUFFER: для видео >30мин — увеличенный
             // maxBuffer (90s Wi-Fi / 120s mobile), меньше ребуферингов на 1-5ч.
             .setLoadControl(

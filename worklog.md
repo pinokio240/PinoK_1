@@ -25608,3 +25608,10 @@ C. Не было лога смены качества (onTracksChanged) — не
   с гистерезисом 12s вверх/25s вниз, 3s delay, 0.9 усреднение) + setBandwidthMeter.
 - onTracksChanged → лог #VIDEO-JITTER-DIAG (каждая смена качества), state-лог на
   все видео. Клипы/короткие не тронуты (у них свой ClipPlayer с тем же паттерном).
+
+## 2026-12-04 — Фикс скачков качества применён к PiP-плееру
+- VideoPipActivity.buildPlayer: добавлены setTrackSelector(DefaultTrackSelector +
+  AdaptiveTrackSelection.Factory(12000,25000,3000,0.9)) и
+  setBandwidthMeter(VideoPlayerConfig.sharedVideoBandwidthMeter()) — тот же паттерн,
+  что у главного плеера (общий метр + гистерезис ABR). Ранее PiP использовал
+  дефолтный агрессивный ABR и свежий BandwidthMeter → скачки в PiP-окне.
