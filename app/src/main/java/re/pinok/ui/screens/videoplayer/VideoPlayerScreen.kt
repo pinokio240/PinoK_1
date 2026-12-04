@@ -160,6 +160,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.datasource.DefaultDataSource
@@ -167,6 +168,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import android.net.Uri
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
@@ -1430,6 +1433,26 @@ fun VideoPlayerScreen(
                 // загрузки первого сегмента, только по манифесту. VK playerConfig:
                 // sourceOpenTimeout=3000ms, useManagedMediaSource=true.
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                // #VIDEO-JITTER-DIAG (2026-12-04): ГЛАВНЫЙ плеер раньше НЕ задавал
+                // TrackSelector/AdaptiveTrackSelection и BandwidthMeter — ExoPlayer
+                // использовал дефолтный DefaultTrackSelector с агрессивным дефолтным
+                // ABR, а каждый пересозданный плеер получал СВЕЖИЙ DefaultBandwidthMeter
+                // (~1 Мбит/с). Отсюда «постоянные скачки качества/скорости даже на
+                // Wi-Fi». Теперь: кастомный DefaultTrackSelector с AdaptiveTrackSelection
+                // (гистерезис — медленно повышаем, ещё медленнее понижаем) + ОБЩИЙ
+                // BandwidthMeter, который переживает пересоздания плеера.
+                .setTrackSelector(
+                    DefaultTrackSelector(
+                        context,
+                        AdaptiveTrackSelection.Factory(
+                            /* minDurationForQualityIncreaseMs = */ 12_000,
+                            /* maxDurationForQualityDecreaseMs = */ 25_000,
+                            /* minTimeBetweenBufferReevaluationMs = */ 3_000,
+                            /* bandwidthFraction = */ 0.9f,
+                        ),
+                    )
+                )
+                .setBandwidthMeter(VideoPlayerConfig.sharedVideoBandwidthMeter())
                 // #VIDEO-NET + #LONGVIDEO-BUFFER: для видео >30мин — увеличенный
                 // maxBuffer (90s Wi-Fi / 120s mobile), меньше ребуферингов на 1-5ч.
                 .setLoadControl(
@@ -1767,20 +1790,56 @@ fun VideoPlayerScreen(
                             }
                         }
 
-                        override fun onPlaybackStateChanged(state: Int) {
-                            // #LONGVIDEO-DIAG (fix 2026-12-02): если длинное/адаптивное видео
-                            // зависает в BUFFERING, по этому логу видно состояние на каждом
-                            // переходе (READY/BUFFERING) с позицией и источником.
-                            if (resolvedVideo.duration > 30 * 60 || resolvedVideo.files?.none { it.key.startsWith("mp4_") } == true) {
-                                if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) {
-                                    AppLog.i(
-                                        TAG,
-                                        "#LONGVIDEO-DIAG state video#${resolvedVideo.id} st=$state " +
-                                            "stName=${if (state == Player.STATE_READY) "READY" else "BUFFERING"} " +
-                                            "pos=${self.currentPosition / 1000}s buf=${self.bufferedPosition / 1000}s " +
-                                            "url=${self.currentMediaItem?.localConfiguration?.uri?.toString()?.take(60)}"
-                                    )
+                        // #VIDEO-JITTER-DIAG (2026-12-04): логируем КАЖДУЮ смену
+                        // дорожки/качества (срабатывает, когда ABR переключается между
+                        // rendition'ами HLS/DASH). По этому логу видно, «прыгает» ли
+                        // качество и как часто. Раньше в logcat вообще не было видно
+                        // смен качества — только состояние READY/BUFFERING.
+                        override fun onTracksChanged(tracks: Tracks) {
+                            var label = "none"
+                            run outer@{
+                                tracks.groups.forEach { group ->
+                                    for (i in 0 until group.length) {
+                                        val fmt = group.getTrackFormat(i)
+                                        if (fmt != null &&
+                                            group.isTrackSelected(i) &&
+                                            fmt.sampleMimeType?.startsWith("video/") == true
+                                        ) {
+                                            val h = fmt.height
+                                            val w = fmt.width
+                                            val br = fmt.bitrate
+                                            label = if (h > 0 && w > 0) {
+                                                if (br > 0) "${w}x$h @${br / 1000}k" else "${w}x$h"
+                                            } else if (br > 0) {
+                                                "@${br / 1000}k"
+                                            } else {
+                                                "(video)"
+                                            }
+                                            return@outer
+                                        }
+                                    }
                                 }
+                            }
+                            AppLog.i(
+                                TAG,
+                                "#VIDEO-JITTER-DIAG tracks video#${resolvedVideo.id} sel=$label " +
+                                    "pos=${self.currentPosition / 1000}s " +
+                                    "url=${self.currentMediaItem?.localConfiguration?.uri?.toString()?.take(50)}"
+                            )
+                        }
+
+                        override fun onPlaybackStateChanged(state: Int) {
+                            // #VIDEO-JITTER-DIAG (2026-12-04): теперь логируем переходы
+                            // READY/BUFFERING для ВСЕХ видео, а не только длинных.
+                            // Частые BUFFERING на фоне смен качества = «скачки скорости».
+                            if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) {
+                                AppLog.i(
+                                    TAG,
+                                    "#VIDEO-JITTER-DIAG state video#${resolvedVideo.id} " +
+                                        "stName=${if (state == Player.STATE_READY) "READY" else "BUFFERING"} " +
+                                        "pos=${self.currentPosition / 1000}s buf=${self.bufferedPosition / 1000}s " +
+                                        "url=${self.currentMediaItem?.localConfiguration?.uri?.toString()?.take(50)}"
+                                )
                             }
                             if (state == Player.STATE_READY) {
                                 playerError = null

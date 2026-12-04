@@ -25591,3 +25591,20 @@ percent<100 → ratio>1 → окно переворачивалось и рос�
 - Субагент: блокер лимита 10 (sendAttachments Mutable→List) исправлен; все 3 файла
   чисты, скобки сбалансированы; регресса нет.
 - Gradle не запускался (правило проекта).
+
+## 2026-12-04 — Скачки качества/скорости видео (#VIDEO-JITTER-DIAG)
+
+### Причины (найденные)
+A. Главный плеер НЕ задавал TrackSelector → дефолтный агрессивный ABR без
+   гистерезиса → частые переключения при колебаниях VK-CDN (даже на Wi-Fi).
+B. Каждый пересозданный плеер получал СВЕЖИЙ DefaultBandwidthMeter (~1 Мбит/с) —
+   оценка полосы сбрасывалась, качество «рушилось» и медленно ползло вверх.
+C. Не было лога смены качества (onTracksChanged) — нельзя было подтвердить.
+
+### Фикс
+- VideoPlayerConfig.sharedVideoBandwidthMeter(): общий для главного плеера
+  DefaultBandwidthMeter (переживает пересоздания).
+- VideoPlayerScreen: setTrackSelector(DefaultTrackSelector + AdaptiveTrackSelection
+  с гистерезисом 12s вверх/25s вниз, 3s delay, 0.9 усреднение) + setBandwidthMeter.
+- onTracksChanged → лог #VIDEO-JITTER-DIAG (каждая смена качества), state-лог на
+  все видео. Клипы/короткие не тронуты (у них свой ClipPlayer с тем же паттерном).

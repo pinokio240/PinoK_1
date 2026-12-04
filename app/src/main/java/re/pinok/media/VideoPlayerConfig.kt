@@ -3,6 +3,7 @@ package re.pinok.media
 
 import androidx.media3.common.C
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 
 /**
  * #VIDEO-NET (2026-10-02): единый конфиг буферизации для ВСЕХ видео-ExoPlayer
@@ -89,4 +90,32 @@ object VideoPlayerConfig {
     /** #LONGVIDEO-BUFFER: буфер для длинного видео (>30мин). */
     fun defaultLoadControlLongContent(): DefaultLoadControl =
         defaultLoadControl(isOnWifi = isOnWifi(), isLongContent = true)
+
+    // #VIDEO-JITTER-DIAG (2026-12-04): общий DefaultBandwidthMeter для ГЛАВНОГО
+    // плеера видео. Создаётся один раз на всё приложение и переживает
+    // пересоздания ExoPlayer (retryWithFreshUrl / приход OK-метаданных / HTTP 400
+    // fallback). Без общего метра каждое пересоздание плеера создавало бы НОВЫЙ
+    // DefaultBandwidthMeter с оценкой ~1 Мбит/с — качество «проваливалось» бы вниз
+    // и затем медленно ползло вверх, что выглядит как постоянные «скачки качества
+    // и скорости» даже на стабильном Wi-Fi.
+    //
+    // NULL-политика: SovaApp.get() не может вернуть null после onCreate() — плеер
+    // без инициализированного app всё равно не создаётся, поэтому конкретный
+    // app-контекст здесь гарантирован.
+    @Volatile
+    private var sharedBandwidthMeterRef: DefaultBandwidthMeter? = null
+
+    /** Один общий видео-DefaultBandwidthMeter (стабильные оценки между плеерами). */
+    fun sharedVideoBandwidthMeter(): DefaultBandwidthMeter {
+        sharedBandwidthMeterRef?.let { return it }
+        synchronized(this) {
+            sharedBandwidthMeterRef?.let { return it }
+            // SovaApp.get() доступен только после onCreate() — плеер без app
+            // всё равно не создаётся, поэтому здесь он не может быть null.
+            val app = re.pinok.SovaApp.get()
+            val meter = DefaultBandwidthMeter.Builder(app).build()
+            sharedBandwidthMeterRef = meter
+            return meter
+        }
+    }
 }
