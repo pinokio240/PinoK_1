@@ -366,6 +366,18 @@ object StoryVideoDownloadManager {
         return _downloads.value[key]
     }
 
+    /**
+     * #DL-DISPATCHER (2026-12-04): Отменить АКТИВНЫЙ job загрузки сторис, НЕ трогая
+     * tmp/прогресс и НЕ удаляя файлы. Используется фасадом DownloadManagerFacade
+     * для «настоящей паузы» (resume потом докачает через Range/.hls.tmp sidecar).
+     * CancellationException в менеджере rethrow-ится — состояниие остаётся
+     * QUEUED/DOWNLOADING с progress>0, фасад маппит это в PAUSED. If job absent — no-op.
+     */
+    fun cancelActive(ownerId: Long, storyId: Int) {
+        val key = storyKey(ownerId, storyId)
+        activeJobs.remove(key)?.cancel()
+    }
+
     fun isDownloaded(ownerId: Long, storyId: Int): Boolean {
         ensureInitialized()
         val key = storyKey(ownerId, storyId)

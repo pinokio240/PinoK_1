@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Shield
@@ -631,6 +632,15 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
      * при отсутствии сети. Доступен из ошибки ленты или настроек.
      */
     object OfflineManager : Screen("offline_manager", "Офлайн", Icons.Outlined.CloudOff)
+
+    /**
+     * #DM-FACADE (2026-12-04): Экран «Диспетчер загрузок» — единый список
+     * активных/приостановленных/ошибочных загрузок всех типов медиа (аудио,
+     * видео, истории, клипы) через [re.pinok.media.DownloadManagerFacade].
+     * Открывается из боковой панели; суб-экран со своим TopAppBar (hasOwnTopBar
+     * в SovaNavHost). Иконка Icons.Outlined.Download — семантическая.
+     */
+    object DownloadManager : Screen("download_manager", "Диспетчер загрузок", Icons.Outlined.Download)
 
     /**
      * Этап 2 (#Equalizer): Полноэкранный эквалайзер — 5 вкладок:

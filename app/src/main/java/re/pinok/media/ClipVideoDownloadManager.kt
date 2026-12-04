@@ -390,6 +390,18 @@ object ClipVideoDownloadManager {
         return _downloads.value[key]
     }
 
+    /**
+     * #DL-DISPATCHER (2026-12-04): Отменить АКТИВНЫЙ job загрузки клипа, НЕ трогая
+     * tmp/прогресс и НЕ удаляя файлы. Используется фасадом DownloadManagerFacade
+     * для «настоящей паузы» (resume потом докачает через Range/.hls.tmp sidecar).
+     * CancellationException в менеджере rethrow-ится — состояниие остаётся
+     * QUEUED/DOWNLOADING с progress>0, фасад маппит это в PAUSED. If job absent — no-op.
+     */
+    fun cancelActive(ownerId: Long, videoId: Long) {
+        val key = clipKey(ownerId, videoId)
+        activeJobs.remove(key)?.cancel()
+    }
+
     fun isDownloaded(ownerId: Long, videoId: Long): Boolean {
         ensureInitialized()
         val key = clipKey(ownerId, videoId)

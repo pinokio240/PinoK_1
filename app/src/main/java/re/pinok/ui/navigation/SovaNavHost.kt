@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -152,6 +153,7 @@ import re.pinok.ui.screens.music.CatalogSectionScreen
 import re.pinok.ui.screens.notifications.NotificationsScreen
 import re.pinok.ui.screens.notifications.NotificationSettingsScreen
 import re.pinok.ui.screens.offline.ClipOfflinePlayerScreen
+import re.pinok.ui.screens.offline.DownloadManagerScreen
 import re.pinok.ui.screens.offline.OfflineAudioPlayerScreen
 import re.pinok.ui.screens.offline.OfflineManagerScreen
 import re.pinok.ui.screens.offline.StoryOfflinePlayerScreen
@@ -896,6 +898,11 @@ fun SovaNavHost(
         // скачанным аудио/видео без переключения в guest-режим. Маршрут
         // Screen.OfflineManager уже зарегистрирован ниже в NavHost.
         Screen.OfflineManager,
+        // #DM-FACADE (2026-12-04): «Диспетчер загрузок» — единый список активных
+        // загрузок (audio/video/story/clip) через DownloadManagerFacade. В
+        // drawerScreens — для корректного currentTitle lookup. Пункт рендерится
+        // в фикс. хвосте drawer рядом с «Офлайн» (см. drawerContent ниже).
+        Screen.DownloadManager,
         // EQ-PANEL-FIX: Screen.Equalizer возвращён в drawerScreens (для currentTitle
         // lookup — SovaNavHost.kt:933 allScreens = dockScreens + drawerScreens + ...).
         // Раньше был убран (#ARCH-CONTAINERS 1.5-б) — пункт приходил из контейнерного
@@ -1004,6 +1011,10 @@ fun SovaNavHost(
         Screen.VideoMessageCreate.route,
         Screen.Logs.route, Screen.StoryViewer.route,
         Screen.OfflineManager.route,
+        // #DM-FACADE (2026-12-04): «Диспетчер загрузок» — свой TopAppBar
+        // (← Диспетчер загрузок) + back button, та же схема hasOwnTopBar,
+        // что и OfflineManager (иначе двойной AppBar — класс бага Fix #272).
+        Screen.DownloadManager.route,
         // Fix #111: у офлайн-плеера историй собственный TopAppBar + back button.
         Screen.StoryOfflinePlayer.route,
         // §37.12 #330: у офлайн-плеера клипов собственный fullscreen UI + back button.
@@ -1403,6 +1414,28 @@ fun SovaNavHost(
                         },
                         icon = {
                             Icon(Screen.OfflineManager.icon ?: Icons.Default.CloudOff, contentDescription = null)
+                        },
+                    )
+                    // #DM-FACADE (2026-12-04): «Диспетчер загрузок» — фиксированный
+                    // пункт хвоста drawer рядом с «Офлайн» (не редактируется в
+                    // редакторе панелей, как и остальной хвост Офлайн→Настройки→Выйти).
+                    // Маршрут непараметризованный — сохраняется в lastRoute на cold-start.
+                    NavigationDrawerItem(
+                        label = { Text(Screen.DownloadManager.title) },
+                        selected = currentRoute == Screen.DownloadManager.route,
+                        onClick = {
+                            nav.navigate(Screen.DownloadManager.route) {
+                                popUpTo(nav.graph.startDestinationId) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                            scope.launch { drawerState.close() }
+                        },
+                        icon = {
+                            Icon(
+                                Screen.DownloadManager.icon ?: Icons.Outlined.Download,
+                                contentDescription = null,
+                            )
                         },
                     )
                     NavigationDrawerItem(
@@ -2766,6 +2799,16 @@ composable(Screen.CallsHistory.route) {
                         onPlayClip = { ownerId, videoId ->
                             nav.navigate(Screen.ClipOfflinePlayer.buildRoute(ownerId, videoId))
                         },
+                    )
+                }
+                // #DM-FACADE (2026-12-04): «Диспетчер загрузок» — единый список
+                // активных/приостановленных/ошибочных загрузок всех типов медиа
+                // (audio/video/story/clip) через re.pinok.media.DownloadManagerFacade
+                // (StateFlow entries + pause/resume/remove/retry). Собственный
+                // TopAppBar + back (hasOwnTopBar), открывается из хвоста drawer.
+                composable(Screen.DownloadManager.route) {
+                    DownloadManagerScreen(
+                        onBack = { nav.popBackStack() },
                     )
                 }
                 // Fix #50: собственный офлайн аудиоплеер — открывается из
