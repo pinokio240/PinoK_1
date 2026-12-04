@@ -45,9 +45,14 @@ android {
         // пустая плашка ответа (VK отдаёт reply_message стабом — добираем через
         // getByConversationMessageId, Fenrir-паритет парсера), невидимый текст плашки
         // на светлом акценте, разворачивание ответов в комментариях видео.
-        versionCode = 233
-        versionName = "2.3.3"
-        buildConfigField("String", "BUILD_TIMESTAMP", "\"2026-11-25T12:00:00+03:00\"")
+        // #RELEASE-V234-BUMP (2026-12-04): bump 233→234 — свободное перемещение
+        // диалогов, раздел «Сообщения 2», стабильный ABR/скачки качества, размер
+        // окна PiP (40-160%), длинные видео, HLS-resume, прогресс загрузки + в
+        // уведомлении, авторизация 2 (переход в UI), статус-бар-иконка, надёжное
+        // прикрепление файлов.
+        versionCode = 234
+        versionName = "2.3.4"
+        buildConfigField("String", "BUILD_TIMESTAMP", "\"2026-12-04T12:00:00+03:00\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
