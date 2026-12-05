@@ -212,7 +212,7 @@ internal fun LandingScreen(
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Войти в аккаунт 2", style = MaterialTheme.typography.titleMedium)
+                Text("Войти в аккаунт", style = MaterialTheme.typography.titleMedium)
             }
             // #AUTH2-HINT (2026-10-20): инструкция под кнопкой «Войти в аккаунт 2»
             // (флоу «Авторизация 2»): токен подхватывается при возврате в приложение.

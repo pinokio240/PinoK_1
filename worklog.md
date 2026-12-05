@@ -25670,3 +25670,6 @@ Screen.kt object DownloadManager; SovaNavHost: drawerScreens, hasOwnTopBar,
 - FeedScreen: dummy Snapshot без authV1Enabled (дефолт false — безопасно).
 - SovaPrefs.authV1Enabled ОСТАВЛЕН в core/data для совместимости (в UI не читается).
 - Проверка субагентом: блокеров нет, «Авторизация 2» работает, скобки в балансе.
+
+## 2026-12-05 — Кнопка «Войти в аккаунт 2» → «Войти в аккаунт»
+- LandingScreen: текст кнопки входа переименован (без « 2»). Логика/маршруты не тронуты.
