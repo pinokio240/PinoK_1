@@ -603,23 +603,13 @@ private fun DevTab(
             ) { v -> scope.launch { app.prefs.setAuthV2Enabled(v) } }
         }
         item {
-            // #AUTH-SWAP: «Авторизация» — видимость кнопки «Войти через VK» на LandingScreen.
-            // Default false (выключен) — кнопка скрыта; пользователь входит через «Войти в аккаунт 2».
-            // Включить здесь (Разработка) → кнопка «Войти через VK» появится ВТОРОЙ по порядку.
-            ToggleRow(
-                title = "Авторизация",
-                subtitle = "Вкл — показать кнопку «Войти через VK» на экране входа (второй, под «Войти в аккаунт 2»). Выкл (по умолчанию) — кнопка скрыта.",
-                checked = s.authV1Enabled,
-            ) { v -> scope.launch { app.prefs.setAuthV1Enabled(v) } }
+            // #TASK-7-LOGGER-UI: «Беспрерывное логирование» — file-based лог,
+            // переживает краш процесса. Тумблер + 3 кнопки (Отправить/Очистить/Сохранить).
+            // Контракт с субагентом 6-LOGGER-INFRA: re.pinok.util.PersistentLogger
+            // (setEnabled/getLogFile/getLogSize/clearLog). Pref-флаг persistLogEnabled.
+            // ════════════════════════════════════════════════════════════════
+            SectionHeader("Беспрерывное логирование")
         }
-
-        // ════════════════════════════════════════════════════════════════
-        // #TASK-7-LOGGER-UI: «Беспрерывное логирование» — file-based лог,
-        // переживает краш процесса. Тумблер + 3 кнопки (Отправить/Очистить/Сохранить).
-        // Контракт с субагентом 6-LOGGER-INFRA: re.pinok.util.PersistentLogger
-        // (setEnabled/getLogFile/getLogSize/clearLog). Pref-флаг persistLogEnabled.
-        // ════════════════════════════════════════════════════════════════
-        item { SectionHeader("Беспрерывное логирование") }
         item {
             ToggleRow(
                 title = "Беспрерывное логирование",

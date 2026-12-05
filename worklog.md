@@ -25661,3 +25661,12 @@ Screen.kt object DownloadManager; SovaNavHost: drawerScreens, hasOwnTopBar,
 - ВАЖНО: экран компилируется только вместе с фасадом (созданы параллельно,
   контракт синхронизирован).
 - Gradle не запускался (правило проекта) — пользователь соберёт сам.
+
+## 2026-12-05 — Удалена кнопка «Войти через VK» и тумблер «Авторизация»
+- LandingScreen: параметры onStartWebView/authV1Enabled и кнопка «Войти через VK» удалены;
+  «Войти в аккаунт 2» (authV2Enabled) осталась.
+- AuthActivity: вызов LandingScreen без удалённых аргументов; silent/auto-login не тронут.
+- SettingsScreen DevTab: тумблер «Авторизация» (authV1Enabled) удалён; «Авторизация 2» остался.
+- FeedScreen: dummy Snapshot без authV1Enabled (дефолт false — безопасно).
+- SovaPrefs.authV1Enabled ОСТАВЛЕН в core/data для совместимости (в UI не читается).
+- Проверка субагентом: блокеров нет, «Авторизация 2» работает, скобки в балансе.

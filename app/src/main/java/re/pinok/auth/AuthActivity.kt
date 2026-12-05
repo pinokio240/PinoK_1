@@ -257,7 +257,7 @@ class AuthActivity : ComponentActivity() {
 
         // #AUTH2 (2026-10-17): «Авторизация 2» больше НЕ форкается здесь автоматически.
         // Теперь это отдельная кнопка «Войти в аккаунт 2» на LandingScreen (видна ТОЛЬКО
-        // при включённом authV2Enabled). Обычный «Войти через VK» остаётся как был.
+        // при включённом authV2Enabled).
         // Silent re-login всегда идёт по прежнему пути (кнопка не касается авто-входа).
         val silentModeEarly = intent?.getBooleanExtra(EXTRA_SILENT_MODE, false) ?: false
 
@@ -622,11 +622,6 @@ private fun AuthScreen(
     val authV2Enabled = runCatching {
         SovaApp.get(context).prefsSnapshot?.authV2Enabled ?: true
     }.getOrDefault(true)
-    // #AUTH-SWAP: видимость кнопки «Войти через VK» (default false — скрыта).
-    // Тумблер «Авторизация» в Разработка (SovaPrefs.authV1Enabled). Нет снапшота — false.
-    val authV1Enabled = runCatching {
-        SovaApp.get(context).prefsSnapshot?.authV1Enabled ?: false
-    }.getOrDefault(false)
 
     // Fix #190: показываем поле «Вставьте ссылку» после запуска внешнего
     // браузера. Пользователь копирует URL из адресной строки браузера
@@ -749,14 +744,10 @@ private fun AuthScreen(
                     state = state,
                     // #AUTH-OFFLINE: если нет сети — кнопки входа заблокированы.
                     isOnline = isOnline,
-                    // #VKAUTH-V2 Primary CTA: переход к WebView m.vk.ru.
-                    onStartWebView = { phase = AuthPhase.WEBVIEW },
                     // #AUTH2: кнопка «Войти в аккаунт 2» (видна только если включена)
                     // → запуск AuthV2Activity (WebView-флоу vk-lite).
                     onStartAuthV2 = onStartAuthV2,
                     authV2Enabled = authV2Enabled,
-                    // #AUTH-SWAP: видимость «Войти через VK» (default false — скрыта).
-                    authV1Enabled = authV1Enabled,
                     // Fix #190: при запуске внешнего браузера показываем подсказку
                     // «Поделиться → PinoK» (Fix #191 — основной способ).
                     onLaunchExternalBrowser = {
