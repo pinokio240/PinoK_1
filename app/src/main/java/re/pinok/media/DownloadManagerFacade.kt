@@ -36,8 +36,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import re.pinok.SovaApp
 import re.pinok.data.model.DownloadState
@@ -109,7 +110,7 @@ object DownloadManagerFacade {
                 // порядке: DOWNLOADING(0) → PAUSED(1) → QUEUED(2) → FAILED(3) → COMPLETED(4)
                 { runStatusRank(it.status) },
             ))
-        }.asStateFlow()
+        }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     // ── ПУБЛИЧНЫЕ ОПЕРАЦИИ ───────────────────────────────────────────────
 
