@@ -309,6 +309,14 @@ fun VkAuthWebViewScreenV2(
                                                 isExchanging = true
                                                 statusText = "Токен получен, вход выполнен…"
                                                 authToast("Токен получен, вход выполнен…")
+                                                // #AUTH-AUTO-SWITCH: стопаем WebView и для silent_token path.
+                                                try {
+                                                    wvNow.stopLoading()
+                                                    wvNow.loadUrl("about:blank")
+                                                    AppLog.i(TAG, "#AUTH-AUTO-SWITCH: WebView stopped (web_token found)")
+                                                } catch (e: Exception) {
+                                                    AppLog.w(TAG, "#AUTH-AUTO-SWITCH: stopLoading failed: ${e.message}")
+                                                }
                                                 onSilentTokenExchanged(at, uid)
                                             }
                                             return@launch
@@ -338,6 +346,17 @@ fun VkAuthWebViewScreenV2(
                             isExchanging = true
                             statusText = "Сессия найдена, получаем токен…"
                             authToast("Сессия найдена, получаем токен…")
+                            // #AUTH-AUTO-SWITCH (2026-12-02): НЕМЕДЛЕННО стопаем WebView
+                            // и грузим about:blank — VK страница (m.vk.ru) НЕ должна быть
+                            // видна пользователю. Раньше WebView продолжал грузить m.vk.ru
+                            // → юзер видел VK ленту и думал что нужно сворачивать приложение.
+                            try {
+                                wv.stopLoading()
+                                wv.loadUrl("about:blank")
+                                AppLog.i(TAG, "#AUTH-AUTO-SWITCH: WebView stopped + about:blank (remixsid found)")
+                            } catch (e: Exception) {
+                                AppLog.w(TAG, "#AUTH-AUTO-SWITCH: stopLoading failed: ${e.message}")
+                            }
                             onTokenExchange(remixsid, cookies, wv)
                             // Fix #377 #DOZE-COOKIE-FLUSH: после успешного обмена
                             // сбрасываем CookieManager на диск. Раньше flush был
