@@ -562,7 +562,7 @@ fun VideoPlayerScreen(
                     when {
                         ev.attachType != null -> "Вложение"
                         ev.fwdCount > 0 -> "Пересланное сообщение"
-                        ev.action != null -> ev.actionText ?: ev.action ?: "Действие"
+                        ev.action != null -> ev.actionText?.ifBlank { null } ?: ev.action ?: "Действие"
                         else -> "Новое сообщение"
                     }
                 }
@@ -2242,8 +2242,7 @@ fun VideoPlayerScreen(
                         // время ON_STOP → currentPositionMs устарел. ExoPlayer продолжал
                         // играть в фоне (VideoPlaybackService) → реальная позиция ушла
                         // вперёд. Немедленно читаем актуальную позицию из ExoPlayer.
-                        val p = exoPlayer
-                        if (p != null) {
+                        exoPlayer?.let { p ->
                             currentPositionMs = p.currentPosition.toFloat()
                             bufferedPositionMs = p.bufferedPosition.toFloat()
                             durationMs = p.duration.toFloat()
