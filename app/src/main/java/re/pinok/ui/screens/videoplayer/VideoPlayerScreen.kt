@@ -2237,6 +2237,19 @@ fun VideoPlayerScreen(
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                 when (event) {
                     androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                        // #POS-SYNC (2026-12-04): синхронизация позиции после возврата
+                        // из фона/блокировки. while(true) loop мог быть throttled во
+                        // время ON_STOP → currentPositionMs устарел. ExoPlayer продолжал
+                        // играть в фоне (VideoPlaybackService) → реальная позиция ушла
+                        // вперёд. Немедленно читаем актуальную позицию из ExoPlayer.
+                        val p = exoPlayer
+                        if (p != null) {
+                            currentPositionMs = p.currentPosition.toFloat()
+                            bufferedPositionMs = p.bufferedPosition.toFloat()
+                            durationMs = p.duration.toFloat()
+                            isPlaying = p.isPlaying
+                            AppLog.i(TAG, "#POS-SYNC: position synced after ON_START — pos=${currentPositionMs}ms dur=${durationMs}ms playing=${p.isPlaying}")
+                        }
                         VideoPlaybackBus.onForegrounded()
                         // #VIDEO-AUTOPLAY: только если включено в настройках. Иначе
                         // возврат из фона не должен форсировать play — пользователь
