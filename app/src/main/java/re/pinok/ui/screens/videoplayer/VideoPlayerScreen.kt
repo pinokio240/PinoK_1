@@ -2913,7 +2913,7 @@ fun VideoPlayerScreen(
                         val p = exoPlayer ?: return@onKeyEvent false
                         when (e.key) {
                             // Space / K — play/pause toggle
-                            Key.Space, Key.K -> {
+                            Key.Spacebar, Key.K -> {
                                 if (p.isPlaying) p.pause() else p.play()
                                 true
                             }
@@ -3986,7 +3986,7 @@ private fun VKTimeline(
                 alignment = Alignment.TopCenter,
                 offset = with(density) {
                     IntOffset(
-                        x = ((dragFraction - 0.5f) * maxWidth).roundToPx(),
+                        x = (maxWidth * (dragFraction - 0.5f)).roundToPx(),
                         y = (-44).dp.roundToPx(),
                     )
                 },
