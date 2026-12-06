@@ -579,7 +579,7 @@ fun VideoPlayerScreen(
                     when {
                         ev.attachType != null -> "Вложение"
                         ev.fwdCount > 0 -> "Пересланное сообщение"
-                        ev.action != null -> ev.actionText?.ifBlank { null } ?: ev.action ?: "Действие"
+                        ev.action != null -> ev.actionText?.ifBlank { null } ?: ev.action
                         else -> "Новое сообщение"
                     }
                 }
@@ -2275,7 +2275,9 @@ fun VideoPlayerScreen(
                         // время ON_STOP → currentPositionMs устарел. ExoPlayer продолжал
                         // играть в фоне (VideoPlaybackService) → реальная позиция ушла
                         // вперёд. Немедленно читаем актуальную позицию из ExoPlayer.
-                        exoPlayer?.let { p ->
+                        // #WARN-FIX (2026-12-06): внутри observer kotlin смарт-кастит exoPlayer к non-null,
+                        // `?.let` избыточен — компилятор сам гарантирует доступность.
+                        exoPlayer.let { p ->
                             currentPositionMs = p.currentPosition.toFloat()
                             bufferedPositionMs = p.bufferedPosition.toFloat()
                             durationMs = p.duration.toFloat()
@@ -2910,7 +2912,9 @@ fun VideoPlayerScreen(
                     // exoPlayer может быть null (adBlocked/нет URL) — guard.
                     .onKeyEvent { e ->
                         if (e.type != KeyEventType.KeyUp || exoPlayer == null) return@onKeyEvent false
-                        val p = exoPlayer ?: return@onKeyEvent false
+                        // #WARN-FIX (2026-12-06): exoPlayer уже смарт-кастнут выше
+                        // (guard `== null`), elvis избыточен — присваиваем напрямую.
+                        val p = exoPlayer
                         when (e.key) {
                             // Space / K — play/pause toggle
                             Key.Spacebar, Key.K -> {
