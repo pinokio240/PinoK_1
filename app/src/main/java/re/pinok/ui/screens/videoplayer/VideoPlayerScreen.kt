@@ -2643,34 +2643,16 @@ fun VideoPlayerScreen(
     // PiP возвращает в пост (VideoPipActivity.returnToApp).
     // BackHandler здесь перехватывает системный back ПРЕЖДЕ overlay-BackHandler'а
     // в SovaNavHost (VideoPlayerScreen composed позже → приоритет).
+    // #BACK-NO-AUTOPIP (2026-12-04): back = просто закрыть экран видео.
+    // PiP запускается ТОЛЬКО через явную кнопку PiP в контролах.
+    // Если videoBackgroundPlay включён — видео продолжит играть в фоне через
+    // VideoPlaybackService (ON_STOP → onBackgrounded). Если выключен — пауза.
     val minimizeToPipOrClose: () -> Unit = {
         val p = exoPlayer
-        val url = p?.currentMediaItem?.localConfiguration?.uri?.toString()
-        if (p != null && p.isPlaying && url != null) {
-            p.playWhenReady = false
-            val act = context as? android.app.Activity
-            if (act != null) {
-                act.startActivity(
-                    re.pinok.ui.videoplayer.VideoPipActivity.intent(
-                        act,
-                        url,
-                        resolvedVideo.title,
-                        p.currentPosition,
-                        resolvedVideo.ownerId,
-                        resolvedVideo.id,
-                        playbackRate,
-                        resolvedVideo.duration,
-                    )
-                )
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    onBack()
-                }, 400L)
-            } else {
-                onBack()
-            }
-        } else {
-            onBack()
+        if (p != null && !backgroundPlayEnabled) {
+            p.pause()
         }
+        onBack()
     }
     BackHandler(enabled = true) { minimizeToPipOrClose() }
 
