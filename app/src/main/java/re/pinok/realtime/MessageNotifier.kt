@@ -327,16 +327,19 @@ object MessageNotifier {
                 // (immersive mode подавляет heads-up, FSI пробивает его).
                 // Только для CHANNEL_MESSAGES_PRIORITY (личные DM с bypassDnd).
                 // USE_FULL_SCREEN_INTENT объявлен в AndroidManifest.
-                if (channelId == CHANNEL_MESSAGES_PRIORITY) {
-                    val canFsi = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        try {
-                            (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager)
-                                ?.canUseFullScreenIntent() == true
-                        } catch (_: Exception) { true }
-                    } else true
-                    if (canFsi) {
-                        setFullScreenIntent(pendingIntent, true)
-                        AppLog.d(TAG, "#MSG-FSI: setFullScreenIntent for priority channel (peer=$peerId)")
+                // .apply { } — НЕ разрывает цепочку builder'а (возвращает receiver).
+                .apply {
+                    if (channelId == CHANNEL_MESSAGES_PRIORITY) {
+                        val canFsi = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            try {
+                                (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager)
+                                    ?.canUseFullScreenIntent() == true
+                            } catch (_: Exception) { true }
+                        } else true
+                        if (canFsi) {
+                            setFullScreenIntent(pendingIntent, true)
+                            AppLog.d(TAG, "#MSG-FSI: setFullScreenIntent for priority channel (peer=$peerId)")
+                        }
                     }
                 }
                 .build()
