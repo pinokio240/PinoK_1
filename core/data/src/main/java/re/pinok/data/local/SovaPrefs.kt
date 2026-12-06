@@ -641,6 +641,11 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
             // продолжает играть при сворачивании). При false ON_STOP ставит
             // видео на паузу и foreground-сервис не поднимается.
             videoBackgroundPlay = p[Keys.VIDEO_BG_PLAY] ?: true,
+            // #PLYR-PATTERNS: сохранённая скорость воспроизведения видео
+            // (0.25..4.0, default 1.0). Читается в VideoPlayerScreen при открытии,
+            // пишется при смене скорости в VKSettingsPopup. Default 1.0 —
+            // прежнее поведение (1x) для новых/мигрировавших установок.
+            videoPlaybackRate = p[Keys.VIDEO_PLAYBACK_RATE] ?: 1.0f,
             // Волна 31 #AUDIO-BG-PAGER: чекпоинт фоновой пагинации «Моя музыка».
             // Серверный offset последней успешной страницы (0 = не начинали/новая
             // библиотека) — после перезапуска процесса пейджер продолжает с него
@@ -1474,6 +1479,9 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
 
     /** #VIDEO-BG-TOGGLE (волна 39): фоновое воспроизведение видео вкл/выкл. */
     suspend fun setVideoBackgroundPlay(v: Boolean) = put(Keys.VIDEO_BG_PLAY, v)
+
+    /** #PLYR-PATTERNS: сохранённая скорость воспроизведения видео (0.25..4.0). */
+    suspend fun setVideoPlaybackRate(v: Float) = put(Keys.VIDEO_PLAYBACK_RATE, v.coerceIn(0.25f, 4.0f))
     // Волна 31 #AUDIO-BG-PAGER: персист чекпоинта фоновой пагинации «Моя музыка»
     // (пишет AudioLibraryPager после каждой успешной страницы).
     suspend fun setMyMusicPagedOffset(v: Int)         = put(Keys.MY_MUSIC_PAGED_OFFSET, v)
@@ -2101,6 +2109,13 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val videoSeekStepSec: Int = 10,
         /** #VIDEO-BG-TOGGLE (волна 39): фоновое воспроизведение видео (default true). */
         val videoBackgroundPlay: Boolean = true,
+        /**
+         * #PLYR-PATTERNS: сохранённая скорость воспроизведения видео (default 1.0).
+         * Читается в VideoPlayerScreen при открытии (ExoPlayer.setPlaybackSpeed
+         * в remember(resolvedVideo) блоке). Пишется при выборе скорости в
+         * VKSettingsPopup.onPlaybackRateSelected. Range 0.25..4.0.
+         */
+        val videoPlaybackRate: Float = 1.0f,
         // Волна 31 #AUDIO-BG-PAGER: чекпоинт фоновой пагинации «Моя музыка».
         // Поля с дефолтом (прецедент callsDnsPinIp ниже) — существующие
         // именованные конструкторы Snapshot в чужих файлах собираются без правок.
@@ -2583,6 +2598,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val VIDEO_SEEK_STEP_SEC = intPreferencesKey("video_seek_step_sec")
         // #VIDEO-BG-TOGGLE (волна 39): фоновое воспроизведение видео вкл/выкл.
         val VIDEO_BG_PLAY = booleanPreferencesKey("video_bg_play")
+        // #PLYR-PATTERNS: сохранённая скорость воспроизведения видео (0.25..4.0).
+        val VIDEO_PLAYBACK_RATE = floatPreferencesKey("video_playback_rate")
         // Волна 31 #AUDIO-BG-PAGER: чекпоинт фоновой пагинации «Моя музыка».
         val MY_MUSIC_PAGED_OFFSET = intPreferencesKey("my_music_paged_offset")
         val MY_MUSIC_TOTAL = intPreferencesKey("my_music_total")

@@ -21,6 +21,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+// #PLYR-PATTERNS: collectIsDraggedAsState — для seek-tooltip'а при перетаскивании
+// VKTimeline (Popup с целевым временем над thumb'ом, как в Plyr).
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+// #PLYR-PATTERNS: BoxWithConstraints — измерение ширины VKTimeline для позиционирования
+// seek-tooltip Popup'а по горизонтали (над thumb'ом).
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
@@ -147,15 +153,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+// #PLYR-PATTERNS: keyboard shortcuts (Space/K play-pause, Arrows seek/volume,
+// F fullscreen, M mute) — onKeyEvent на верхнеуровневом Box видео-контейнера.
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+// #PLYR-PATTERNS: Popup — seek-tooltip над thumb'ом timeline при перетаскивании.
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Popup
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -712,7 +729,18 @@ fun VideoPlayerScreen(
     // Settings menu
     var settingsOpen by remember { mutableStateOf(false) }
     var settingsSubmenu by remember { mutableStateOf<String?>(null) } // "quality" | "speed" | null
-    var playbackRate by remember { mutableFloatStateOf(1f) }
+    // #PLYR-PATTERNS: начальная скорость читается синхронно из prefsSnapshot
+    // (паттерн autoplayEnabled/videoPreferredQuality выше). Ключ resolvedVideo —
+    // при смене видео перечитываем сохранённую скорость (пишется в
+    // onPlaybackRateSelected через app.prefs.setVideoPlaybackRate). Default 1.0.
+    var playbackRate by remember(resolvedVideo) {
+        mutableFloatStateOf(app.prefsSnapshot?.videoPlaybackRate ?: 1f)
+    }
+    // #PLYR-PATTERNS: loop toggle (Repeat) — REPEAT_MODE_ALL/OFF у ExoPlayer.
+    // Тумблер в корневом меню VKSettingsPopup «Повтор», чекмарк при активном.
+    // Применяется к exoPlayer.repeatMode сразу и reapply'ится при (пере)создании
+    // плеера (remember(resolvedVideo, okMetadata) ниже).
+    var isLoop by remember { mutableStateOf(false) }
 
     // Seek indicator (double-tap)
     var seekLabel by remember { mutableStateOf<String?>(null) }
@@ -1529,6 +1557,11 @@ fun VideoPlayerScreen(
                     // после video.get-обновления/прихода OK-метаданных, и без этого
                     // скорость сбрасывалась в 1.0 («скачки скорости»).
                     setPlaybackSpeed(playbackRate)
+                    // #PLYR-PATTERNS: reapply loop state при (пере)создании плеера —
+                    // repeatMode у нового ExoPlayer дефолтный (REPEAT_MODE_OFF),
+                    // поэтому если isLoop=true (пользователь включал «Повтор»),
+                    // восстанавливаем REPEAT_MODE_ALL. Иначе остаётся OFF.
+                    repeatMode = if (isLoop) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
                     // W30-STABILITY #QUALITY-PIN: начальное качество выбрано по pref
                     // пользователя — пиним ABR к его высоте (явный if по #NULL-ЯВНО).
                     val initOption = qualityOptions.getOrNull(selectedQualityIndex)
@@ -2313,10 +2346,12 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3s
+    // Auto-hide controls after 2s
+    // #PLYR-PATTERNS: 3s → 2s — Plyr-style quicker fade. Контролы пропадают на
+    // секунду раньше; тап по видео возвращает их мгновенно (controlsVisible toggle).
     LaunchedEffect(controlsVisible, isPlaying) {
         if (controlsVisible && isPlaying) {
-            delay(3000)
+            delay(2000)
             controlsVisible = false
         }
     }
@@ -2867,7 +2902,62 @@ fun VideoPlayerScreen(
             Box(
                 modifier = Modifier
                     .then(if (useFillMax) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f))
-                    .background(VK_BLACK),
+                    .background(VK_BLACK)
+                    // #PLYR-PATTERNS: keyboard shortcuts (Plyr-style). onKeyEvent на
+                    // верхнеуровневом Box видео-контейнера — перехватывает до того,
+                    // как события уйдут в дочерние AndroidView (PlayerView). Только
+                    // KeyUp — обрабатываем отпускание (не повтор при удержании).
+                    // exoPlayer может быть null (adBlocked/нет URL) — guard.
+                    .onKeyEvent { e ->
+                        if (e.type != KeyEventType.KeyUp || exoPlayer == null) return@onKeyEvent false
+                        val p = exoPlayer ?: return@onKeyEvent false
+                        when (e.key) {
+                            // Space / K — play/pause toggle
+                            Key.Space, Key.K -> {
+                                if (p.isPlaying) p.pause() else p.play()
+                                true
+                            }
+                            // ArrowLeft → seek -10s
+                            Key.DirectionLeft -> {
+                                p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0))
+                                true
+                            }
+                            // ArrowRight → seek +10s
+                            Key.DirectionRight -> {
+                                val dur = p.duration.coerceAtLeast(0)
+                                val target = if (dur > 0) (p.currentPosition + 10_000).coerceAtMost(dur)
+                                else p.currentPosition + 10_000
+                                p.seekTo(target)
+                                true
+                            }
+                            // ArrowUp → volume +0.1
+                            Key.DirectionUp -> {
+                                volume = (volume + 0.1f).coerceAtMost(1f)
+                                isMuted = false
+                                p.volume = volume
+                                true
+                            }
+                            // ArrowDown → volume -0.1
+                            Key.DirectionDown -> {
+                                volume = (volume - 0.1f).coerceAtLeast(0f)
+                                isMuted = volume < 0.01f
+                                p.volume = volume
+                                true
+                            }
+                            // F → toggle fullscreen
+                            Key.F -> {
+                                toggleFullscreen()
+                                true
+                            }
+                            // M → toggle mute
+                            Key.M -> {
+                                isMuted = !isMuted
+                                p.volume = if (isMuted) 0f else volume
+                                true
+                            }
+                            else -> false
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 when {
@@ -3527,6 +3617,21 @@ fun VideoPlayerScreen(
                                     onPlaybackRateSelected = { rate ->
                                         playbackRate = rate
                                         exoPlayer.setPlaybackSpeed(rate)
+                                        // #PLYR-PATTERNS: персист скорости в SovaPrefs —
+                                        // при следующем открытии любого видео ExoPlayer
+                                        // стартует с этой скоростью (см. remember(resolvedVideo)
+                                        // инициализация playbackRate выше). coerceIn —
+                                        // защита от значений вне диапазона 0.25..4.0.
+                                        scope.launch { app.prefs.setVideoPlaybackRate(rate) }
+                                    },
+                                    isLoop = isLoop,
+                                    onLoopToggle = {
+                                        // #PLYR-PATTERNS: toggle ExoPlayer.repeatMode между
+                                        // REPEAT_MODE_OFF и REPEAT_MODE_ALL. isLoop хранится
+                                        // локально (remember) — reapply'ится при пересоздании
+                                        // плеера в remember(resolvedVideo, okMetadata).
+                                        isLoop = !isLoop
+                                        exoPlayer.repeatMode = if (isLoop) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
                                     },
                                     onSubmenuOpen = { menu ->
                                         settingsSubmenu = menu
@@ -3777,6 +3882,22 @@ fun VideoPlayerScreen(
 }
 
 // ── VK-style timeline slider (timeline-slider.s-1m) ──────────────────
+// #PLYR-PATTERNS: seek-tooltip helper. formatTime в VideoPlayerScreen scope
+// (local fun) недоступен из private composable, поэтому дублируем логику
+// тут (m:ss или h:mm:ss). Используется Popup'ом при перетаскивании slider'а.
+private fun formatTimelineTime(ms: Float): String {
+    if (ms <= 0) return "0:00"
+    val totalSec = (ms / 1000).toLong()
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return if (h > 0) {
+        String.format("%d:%02d:%02d", h, m, s)
+    } else {
+        String.format("%d:%02d", m, s)
+    }
+}
+
 @Composable
 private fun VKTimeline(
     currentPositionMs: Float,
@@ -3786,55 +3907,104 @@ private fun VKTimeline(
 ) {
     val progress = if (durationMs > 0) currentPositionMs / durationMs else 0f
     val buffered = if (durationMs > 0) bufferedPositionMs / durationMs else 0f
+    // #PLYR-PATTERNS: seek-tooltip — Popup с целевым временем над thumb'ом при
+    // перетаскивании (как в Plyr). interactionSource + collectIsDraggedAsState
+    // дают активное состояние drag'а; dragFraction — последняя fraction от
+    // onValueChange (целевая позиция, не currentPositionMs — иначе tooltip
+    // отставал бы на кадр). BoxWithConstraints даёт ширину в Dp для позиционирования
+    // Popup'а по горизонтали над thumb'ом.
+    val interactionSource = remember { MutableInteractionSource() }
+    val isDragged by interactionSource.collectIsDraggedAsState()
+    var dragFraction by remember { mutableFloatStateOf(progress) }
+    val density = LocalDensity.current
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 3.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(RoundedCornerShape(0.dp)),
-        ) {
-            // Background bar (bars.s-1m)
+        Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight()
-                    .background(VK_SLIDER_BG),
-            )
-            // Buffered (loaded.s-1m)
-            Box(
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(0.dp)),
+            ) {
+                // Background bar (bars.s-1m)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight()
+                        .background(VK_SLIDER_BG),
+                )
+                // Buffered (loaded.s-1m)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(buffered)
+                        .fillMaxHeight()
+                        .background(VK_SLIDER_BG),
+                )
+                // Played (filled.s-1m)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .background(VK_WHITE),
+                )
+            }
+
+            // Invisible slider for interaction
+            Slider(
+                value = progress.coerceIn(0f, 1f),
+                onValueChange = {
+                    // #PLYR-PATTERNS: запоминаем целевую fraction для tooltip'а
+                    // ДО вызова onSeek (onSeek → exoPlayer.seekTo, позиция
+                    // обновится в следующем кадре — tooltip должен быть мгновенным).
+                    dragFraction = it
+                    onSeek(it)
+                },
+                interactionSource = interactionSource,
                 modifier = Modifier
-                    .fillMaxWidth(buffered)
-                    .fillMaxHeight()
-                    .background(VK_SLIDER_BG),
-            )
-            // Played (filled.s-1m)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(progress.coerceIn(0f, 1f))
-                    .fillMaxHeight()
-                    .background(VK_WHITE),
+                    .fillMaxWidth()
+                    .height(20.dp)
+                    .offset(y = (-14).dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.Transparent,
+                    activeTrackColor = Color.Transparent,
+                    inactiveTrackColor = Color.Transparent,
+                ),
             )
         }
 
-        // Invisible slider for interaction
-        Slider(
-            value = progress.coerceIn(0f, 1f),
-            onValueChange = onSeek,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(20.dp)
-                .offset(y = (-14).dp),
-            colors = SliderDefaults.colors(
-                thumbColor = Color.Transparent,
-                activeTrackColor = Color.Transparent,
-                inactiveTrackColor = Color.Transparent,
-            ),
-        )
+        // #PLYR-PATTERNS: seek tooltip Popup — показывается только в активном
+        // drag'е (isDragged) и когда известна длительность. alignment=TopCenter
+        // → popup по центру-сверху timeline; offset сдвигает по X к thumb'у
+        // ((dragFraction - 0.5) * width) и по Y над timeline (~-44dp).
+        if (isDragged && durationMs > 0) {
+            val targetMs = dragFraction * durationMs
+            Popup(
+                alignment = Alignment.TopCenter,
+                offset = with(density) {
+                    IntOffset(
+                        x = ((dragFraction - 0.5f) * maxWidth).roundToPx(),
+                        y = (-44).dp.roundToPx(),
+                    )
+                },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .background(Color(0xE6000000), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = formatTimelineTime(targetMs),
+                        color = VK_WHITE,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -3874,10 +4044,14 @@ private fun VKSettingsPopup(
     playbackRates: List<Float>,
     currentPlaybackRate: Float,
     submenu: String?,
+    // #PLYR-PATTERNS: loop toggle — «Повтор» в корневом меню. isLoop=false →
+    // REPEAT_MODE_OFF, true → REPEAT_MODE_ALL. Чекмарк (selected) при активном.
+    isLoop: Boolean,
     onDismiss: () -> Unit,
     onQualitySelected: (Int) -> Unit,
     onHlsSelected: () -> Unit,
     onPlaybackRateSelected: (Float) -> Unit,
+    onLoopToggle: () -> Unit,
     onSubmenuOpen: (String?) -> Unit,
 ) {
     // Simple popup overlay
@@ -3953,6 +4127,18 @@ private fun VKSettingsPopup(
                         label = "Скорость",
                         sublabel = formatPlaybackRate(currentPlaybackRate),
                         onClick = { onSubmenuOpen("speed") },
+                    )
+                    // #PLYR-PATTERNS: loop toggle («Повтор») — третий пункт корневого
+                    // меню. Не открывает подменю — мгновенно toggles ExoPlayer.repeatMode
+                    // между REPEAT_MODE_OFF и REPEAT_MODE_ALL. Чекмарк (selected=isLoop)
+                    // показывается VKSettingsItem'ом когда цикл активен. Sublabel —
+                    // статус для визуальной обратной связи (Вкл/Выкл).
+                    VKSettingsDivider()
+                    VKSettingsItem(
+                        label = "Повтор",
+                        sublabel = if (isLoop) "вкл" else null,
+                        selected = isLoop,
+                        onClick = onLoopToggle,
                     )
                 }
             }
