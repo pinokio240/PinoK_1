@@ -178,6 +178,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import re.pinok.SovaApp
+import re.pinok.realtime.LongPollEvent
+import androidx.compose.material.icons.outlined.Notifications
 import re.pinok.api.OkVideoRepository
 import re.pinok.data.model.Comment
 import re.pinok.data.model.DownloadStatus
@@ -545,6 +547,42 @@ fun VideoPlayerScreen(
 
     // ── Player state ───────────────────────────────────────────────
     var isMuted by remember { mutableStateOf(false) }
+
+    // #MSG-OVERLAY (2026-12-04): in-app баннер входящих сообщений поверх видео.
+    // Immersive fullscreen подавляет heads-up → пользователь не видит/не слышит
+    // уведомление. Баннер показывает отправителя + текст + вибрация.
+    var msgBanner by remember { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(Unit) {
+        app.longPollClient.events.collect { ev ->
+            if (ev is LongPollEvent.NewMessage && ev.peerId != 0L) {
+                // Пропускаем исходящие (bit 1 = OUTBOX).
+                if (ev.flags and 2 != 0) return@collect
+                // Текст для баннера: текст сообщения или описание вложения.
+                val text = ev.text.ifBlank {
+                    when {
+                        ev.attachType != null -> "Вложение"
+                        ev.fwdCount > 0 -> "Пересланное сообщение"
+                        ev.action != null -> ev.actionText ?: ev.action ?: "Действие"
+                        else -> "Новое сообщение"
+                    }
+                }
+                msgBanner = (ev.peerId.toString() to text.take(60))
+                // Вибрация.
+                try {
+                    val vib = context.getSystemService(android.content.Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        vib?.vibrate(android.os.VibrationEffect.createOneShot(200, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vib?.vibrate(200)
+                    }
+                } catch (_: Exception) {}
+                // Авто-скрытие через 5 сек.
+                kotlinx.coroutines.delay(5000)
+                msgBanner = null
+            }
+        }
+    }
     var volume by remember { mutableFloatStateOf(1f) }
     var resolvedVideo by remember(video) { mutableStateOf(video) }
     var isLoadingVideo by remember(video) { mutableStateOf(false) }
@@ -2725,6 +2763,45 @@ fun VideoPlayerScreen(
         },
     ) { innerPadding ->
         val contentPadding = if (immersive) androidx.compose.foundation.layout.PaddingValues(0.dp) else innerPadding
+        // #MSG-OVERLAY (2026-12-04): баннер входящего сообщения поверх видео.
+        // Показывается вверху экрана когда приходит новое сообщение во время
+        // воспроизведения видео (immersive fullscreen подавляет heads-up).
+        if (msgBanner != null) {
+            val bannerText = msgBanner!!
+            androidx.compose.animation.AnimatedVisibility(
+                visible = true,
+                enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
+                exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Notifications,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = bannerText.second,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
         // Fix #VIDEO-INSETS: в immersive режиме (fullscreen/landscape) видео рисуется
         // edge-to-edge (contentPadding=0), и системные панели могут быть прозрачными
         // ПОВЕРХ контента. Overlay-элементы (бейдж сверху, панель управления снизу)

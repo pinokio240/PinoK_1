@@ -322,6 +322,23 @@ object MessageNotifier {
                 // #MSG-PRIORITY: colorized=true — характерный фон для messaging-уведомлений
                 // (Android подсвечивает сообщения цветом, отделяя от прочих типов).
                 .setColorized(true)
+                // #MSG-FSI (2026-12-04): setFullScreenIntent для priority-канала —
+                // заставляет систему показать уведомление ПОВЕРХ fullscreen видео
+                // (immersive mode подавляет heads-up, FSI пробивает его).
+                // Только для CHANNEL_MESSAGES_PRIORITY (личные DM с bypassDnd).
+                // USE_FULL_SCREEN_INTENT объявлен в AndroidManifest.
+                if (channelId == CHANNEL_MESSAGES_PRIORITY) {
+                    val canFsi = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        try {
+                            (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager)
+                                ?.canUseFullScreenIntent() == true
+                        } catch (_: Exception) { true }
+                    } else true
+                    if (canFsi) {
+                        setFullScreenIntent(pendingIntent, true)
+                        AppLog.d(TAG, "#MSG-FSI: setFullScreenIntent for priority channel (peer=$peerId)")
+                    }
+                }
                 .build()
 
             val nm = NotificationManagerCompat.from(ctx)
