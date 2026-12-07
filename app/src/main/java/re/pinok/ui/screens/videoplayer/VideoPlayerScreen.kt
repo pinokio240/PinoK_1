@@ -1997,14 +1997,32 @@ fun VideoPlayerScreen(
                 bufferedPositionMs = exoPlayer.bufferedPosition.toFloat()
                 durationMs = exoPlayer.duration.toFloat()
                 isPlaying = exoPlayer.isPlaying
+                // #GLOBAL-POSITION: пишем актуальную позицию в VideoPlaybackBus —
+                // PiP и фоновый сервис читают отсюда при переключении режима.
+                VideoPlaybackBus.updatePosition(
+                    exoPlayer.currentPosition.coerceAtLeast(0L),
+                    exoPlayer.duration.coerceAtLeast(0L),
+                    exoPlayer.isPlaying,
+                )
 
-                // #39 C2: restore saved position once after STATE_READY.
+                // #39 C2 + #GLOBAL-POSITION: restore saved position once after STATE_READY.
+                // Приоритет: глобальная позиция из VideoPlaybackBus (если PiP/фон играл)
+                // → сохранённая позиция из PlaybackPositionStore → 0.
                 if (!positionRestored && exoPlayer.playbackState == Player.STATE_READY && durationMs > 0) {
+                    val globalPos = VideoPlaybackBus.sharedPositionMs
                     val saved = re.pinok.media.PlaybackPositionStore.getPosition(videoPosKey)
-                    if (saved > 3000L && saved < (durationMs * 0.95f).toLong()) {
-                        exoPlayer.seekTo(saved)
-                        AppLog.i(TAG, "Restored video position: ${saved}ms")
+                    val restorePos = when {
+                        globalPos > 3000L && globalPos < (durationMs * 0.95f).toLong() -> {
+                            AppLog.i(TAG, "#GLOBAL-POSITION: restoring from VideoPlaybackBus: ${globalPos}ms")
+                            globalPos
+                        }
+                        saved > 3000L && saved < (durationMs * 0.95f).toLong() -> {
+                            AppLog.i(TAG, "Restored video position: ${saved}ms")
+                            saved
+                        }
+                        else -> 0L
                     }
+                    if (restorePos > 0L) exoPlayer.seekTo(restorePos)
                     positionRestored = true
                 }
 
