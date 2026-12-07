@@ -25686,3 +25686,15 @@ Screen.kt object DownloadManager; SovaNavHost: drawerScreens, hasOwnTopBar,
   `flush()` перед уходом в фон — если плеер НЕ переиспользуется (URL mismatch), восстановление
   идёт с актуальной позиции, а не с устаревшего 5-секундного чекпоинта.
 - Проверка: баланс скобок 1019/1019, `positionRestored` объявлен один раз, сборка — за пользователем.
+## 2026-12-07 — Мерж origin: #GLOBAL-POSITION + #PIP-SEEK-SLIDER + #NAV-PRESERVE
+- origin/PinoK принёс 2 коммита: `9cd6eb9` (#GLOBAL-POSITION + #PIP-SEEK-SLIDER) и
+  `c8119a1` (#NAV-PRESERVE). Локальная правка `0defc19` (#POS-LOCK-FIX) — прежде мержа.
+- Конфликт: оба меняли блок restore-позиции в VideoPlayerScreen.kt. Разрешён объединением
+  приоритетов: живой/переиспользованный плеер (livePos>1000 — НЕ трогаем) →
+  глобальная позиция из VideoPlaybackBus.sharedPositionMs (PiP/фон) →
+  PlaybackPositionStore → 0.
+- VideoPlaybackBus: добавлены sharedPositionMs/sharedDurationMs/sharedIsPlaying + updatePosition().
+- VideoPipActivity: seek-slider (BottomCenter), seekTo из шины при создании (приоритет над
+  Intent extra), пишет позицию при play/pause и в returnToApp; returnToApp использует
+  FLAG_ACTIVITY_REORDER_TO_FRONT вместо RESET_TASK_IF_NEEDED (nav stack не сбрасывается).
+- Мерж-коммит `e1b7752`. Скобки в балансе, маркеров конфликта нет. Ветка локально ahead 2.
