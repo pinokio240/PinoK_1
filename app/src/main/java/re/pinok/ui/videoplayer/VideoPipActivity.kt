@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -151,6 +154,10 @@ class VideoPipActivity : ComponentActivity() {
     private var pipRetryCount = 0
     // #LONGVIDEO-BUFFER: длительность видео (сек) — для выбора LoadControl.
     private var durationSec: Int = 0
+    // #PIP-RETURN-VIDEO (2026-12-07): запоминаем исходные ownerId/videoId —
+    // returnToApp() заново открывает это видео в fullscreen overlay.
+    private var ownerIdFromIntent: Long = 0L
+    private var videoIdFromIntent: Long = 0L
     // #PIP-TEXTUREVIEW-REBIND: живёт ссылка на текущий TextureView. AndroidView-фабрика
     // выполняется ТОЛЬКО при первом создании view, поэтому при onNewIntent (новое видео)
     // новый ExoPlayer обязан явно перепривязаться к существующему TextureView через
@@ -196,6 +203,8 @@ class VideoPipActivity : ComponentActivity() {
         title = intent.getStringExtra(EXTRA_TITLE) ?: ""
         if (url.isNullOrBlank()) return
         posKey = PlaybackPositionStore.videoKey(ownerId, videoId)
+        ownerIdFromIntent = ownerId
+        videoIdFromIntent = videoId
         player?.release()
         player = buildPlayer(url, position, playbackRate)
         registerActivePlayer(player)
@@ -315,7 +324,7 @@ class VideoPipActivity : ComponentActivity() {
                                 val target = (fraction * dur).toLong()
                                 p.seekTo(target)
                                 // #GLOBAL-POSITION: обновляем глобальную позицию при ручной перемотке.
-                                re.pinok.service.VideoPlaybackBus.updatePosition(target, dur, p.isPlaying)
+                                re.pinok.service.VideoPlaybackBus.updatePosition(target, dur, p.isPlaying, posKey ?: "")
                             },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -359,6 +368,8 @@ class VideoPipActivity : ComponentActivity() {
             return
         }
         posKey = PlaybackPositionStore.videoKey(ownerId, videoId)
+        ownerIdFromIntent = ownerId
+        videoIdFromIntent = videoId
 
         // #PIP-AUDIO-PAUSE: пока PiP играет — аудио на паузе. Если аудио ещё играло
         // (краевой случай, когда PiP стартует без предварительной паузы из видеоплеера),
@@ -594,6 +605,7 @@ class VideoPipActivity : ComponentActivity() {
                     exo.currentPosition.coerceAtLeast(0L),
                     exo.duration.coerceAtLeast(0L),
                     playing,
+                    posKey ?: "",
                 )
             }
 
@@ -719,7 +731,35 @@ class VideoPipActivity : ComponentActivity() {
                 p.currentPosition.coerceAtLeast(0L),
                 p.duration.coerceAtLeast(0L),
                 p.isPlaying,
+                posKey ?: "",
             )
+        }
+        // #PIP-RETURN-VIDEO (2026-12-07): заново открываем видео в fullscreen
+        // overlay. Раньше при старте PiP мы закрывали VideoPlayerScreen
+        // (VideoHolder.close → onBack) — и returnToApp возвращал только к посту,
+        // а не к видео. Теперь повторно открываем исходное видео через
+        // VideoHolder.open; позиция read из VideoPlaybackBus, поэтому fullscreen
+        // продолжит с того места, где играл PiP.
+        try {
+            val oid = ownerIdFromIntent
+            val vid = videoIdFromIntent
+            if (oid != 0L && vid != 0L) {
+                re.pinok.ui.navigation.VideoHolder.open(
+                    re.pinok.data.model.Video(
+                        id = vid,
+                        ownerId = oid,
+                        title = title,
+                        description = null,
+                        duration = durationSec,
+                        date = 0,
+                    )
+                )
+                AppLog.i(TAG, "#PIP-RETURN-VIDEO: reopening video overlay owner=$oid id=$vid")
+            } else {
+                AppLog.w(TAG, "#PIP-RETURN-VIDEO: missing ownerId/videoId — cannot reopen")
+            }
+        } catch (e: Exception) {
+            AppLog.w(TAG, "#PIP-RETURN-VIDEO: reopen failed: ${e.message}")
         }
         player?.release()
         player = null

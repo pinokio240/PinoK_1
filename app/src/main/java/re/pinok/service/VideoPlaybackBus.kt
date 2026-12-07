@@ -74,11 +74,25 @@ object VideoPlaybackBus {
     @Volatile
     var sharedIsPlaying: Boolean = false
 
+    // #GLOBAL-POSITION (2026-12-07) #POS-KEY: ключ видео, которому принадлежит
+    // shared*State. Безусловный restore глобальной позиции опасен: если играли
+    // видео A (5:00), а открыли B — без ключа B перемотается на позицию A.
+    // Restore использует shared* только при совпадении ключей.
+    @Volatile
+    var sharedPositionKey: String = ""
+
+    @Volatile
+    var sharedPositionTs: Long = 0L
+
     /** Обновить глобальную позицию (вызывается из active player — fullscreen или PiP). */
-    fun updatePosition(pos: Long, dur: Long, playing: Boolean) {
+    fun updatePosition(pos: Long, dur: Long, playing: Boolean, key: String = "") {
         sharedPositionMs = pos
         sharedDurationMs = dur
         sharedIsPlaying = playing
+        if (key.isNotBlank()) {
+            sharedPositionKey = key
+            sharedPositionTs = System.currentTimeMillis()
+        }
     }
 
     /** #VIDEO-BG-KEEP: жива ли сейчас композиция видео-экрана (экран-владелец). */

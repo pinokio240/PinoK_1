@@ -1344,6 +1344,22 @@ fun VideoPlayerScreen(
                 return@remember bgLivePlayer
             } else {
                 AppLog.i(TAG, "#VIDEO-BG-KEEP: URL mismatch (bg=${bgCurrentUrl?.take(60)}, new=${newUrl?.take(60)}) — creating new player")
+                // #POS-SUBSTITUTE (2026-12-07): перед release фиксируем позицию
+                // устаревшего фонового плеера (он продолжал играть на блокировке;
+                // наш while-loop уже не пишет в store). Иначе restore возьмёт
+                // sharedPositionMs, замороженный на моменте блокировки → прыжок назад.
+                try {
+                    val bgPos = bgLivePlayer.currentPosition
+                    val bgDur = bgLivePlayer.duration
+                    if (bgPos > 3000L) {
+                        re.pinok.media.PlaybackPositionStore.savePosition(bgReuseKey, bgPos)
+                        re.pinok.media.PlaybackPositionStore.flush()
+                        VideoPlaybackBus.updatePosition(bgPos, bgDur.coerceAtLeast(0L), false, bgReuseKey)
+                        AppLog.i(TAG, "#POS-SUBSTITUTE: saved live bg position ${bgPos}ms (key=$bgReuseKey) before release")
+                    }
+                } catch (e: Exception) {
+                    AppLog.w(TAG, "#POS-SUBSTITUTE: failed to read bg position: ${e.message}")
+                }
                 bgLivePlayer.release()
                 VideoPlaybackBus.clearLivePlayer(bgReuseKey)
             }
@@ -1999,10 +2015,13 @@ fun VideoPlayerScreen(
                 isPlaying = exoPlayer.isPlaying
                 // #GLOBAL-POSITION: пишем актуальную позицию в VideoPlaybackBus —
                 // PiP и фоновый сервис читают отсюда при переключении режима.
+                // #POS-KEY: вместе с позицией фиксируем ключ видео, чтобы restore
+                // чужого видео не перемотал на эту позицию.
                 VideoPlaybackBus.updatePosition(
                     exoPlayer.currentPosition.coerceAtLeast(0L),
                     exoPlayer.duration.coerceAtLeast(0L),
                     exoPlayer.isPlaying,
+                    videoPosKey,
                 )
 
 // #39 C2 + #GLOBAL-POSITION + #POS-LOCK-FIX: restore once after STATE_READY.
@@ -2016,12 +2035,15 @@ fun VideoPlayerScreen(
                 if (!positionRestored && exoPlayer.playbackState == Player.STATE_READY && durationMs > 0) {
                     val livePos = exoPlayer.currentPosition
                     val globalPos = VideoPlaybackBus.sharedPositionMs
+                    // #POS-KEY (2026-12-07): глобальная позиция принадлежит ключу
+                    // videoPosKey — иначе видео B перемотается на позицию видео A.
+                    val globalKeyMatches = VideoPlaybackBus.sharedPositionKey == videoPosKey
                     val saved = re.pinok.media.PlaybackPositionStore.getPosition(videoPosKey)
                     if (livePos > 1000L) {
                         AppLog.i(TAG, "#POS-LOCK-FIX: skip restore — live player at ${livePos}ms (global=${globalPos}ms saved=${saved}ms)")
                     } else {
                         val restorePos = when {
-                            globalPos > 3000L && globalPos < (durationMs * 0.95f).toLong() -> {
+                            globalKeyMatches && globalPos > 3000L && globalPos < (durationMs * 0.95f).toLong() -> {
                                 AppLog.i(TAG, "#GLOBAL-POSITION: restoring from VideoPlaybackBus: ${globalPos}ms")
                                 globalPos
                             }
