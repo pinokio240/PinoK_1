@@ -1999,11 +1999,20 @@ fun VideoPlayerScreen(
                 isPlaying = exoPlayer.isPlaying
 
                 // #39 C2: restore saved position once after STATE_READY.
+                // #POS-LOCK-FIX (2026-12-06): восстановление — ТОЛЬКО для свежего
+                // плеера (стоит на 0). Если плеер переиспользован из
+                // VideoPlaybackBus после пересоздания активити на заблокированном
+                // экране, он продолжал играть в фоне — его живая позиция
+                // актуальна, а seekTo(saved) отбросил бы видео НАЗАД к моменту
+                // блокировки (потеря позиции после разблокировки).
                 if (!positionRestored && exoPlayer.playbackState == Player.STATE_READY && durationMs > 0) {
+                    val livePos = exoPlayer.currentPosition
                     val saved = re.pinok.media.PlaybackPositionStore.getPosition(videoPosKey)
-                    if (saved > 3000L && saved < (durationMs * 0.95f).toLong()) {
+                    if (livePos <= 1000L && saved > 3000L && saved < (durationMs * 0.95f).toLong()) {
                         exoPlayer.seekTo(saved)
                         AppLog.i(TAG, "Restored video position: ${saved}ms")
+                    } else if (livePos > 1000L) {
+                        AppLog.i(TAG, "#POS-LOCK-FIX: skip restore — live player at ${livePos}ms (saved=${saved}ms)")
                     }
                     positionRestored = true
                 }
@@ -2297,6 +2306,18 @@ fun VideoPlayerScreen(
                         exoPlayer.setPlaybackSpeed(playbackRate)
                     }
                     androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                        // #POS-LOCK-FIX (2026-12-06): фиксируем позицию перед уходом
+                        // в фон/блокировку — если активити будет пересоздана, а плеер
+                        // НЕ переиспользуется (URL mismatch), восстановление пойдёт
+                        // с актуальной позиции, а не с устаревшего чекпоинта.
+                        exoPlayer.let { p ->
+                            val pos = p.currentPosition
+                            if (pos > 3000L) {
+                                re.pinok.media.PlaybackPositionStore.savePosition(videoPosKey, pos)
+                                re.pinok.media.PlaybackPositionStore.flush()
+                                AppLog.i(TAG, "#POS-LOCK-FIX: saved position on ON_STOP — ${pos}ms")
+                            }
+                        }
                         // W30-2 #VIDEO-BACKGROUND: при уходе из активности НЕ ПАУЗИМ
                         // — звук продолжается, W30-3 запускает foreground-сервис с
                         // MediaStyle-уведомлением (lock-screen плеер).
