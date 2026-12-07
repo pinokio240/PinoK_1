@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -301,6 +303,32 @@ class VideoPipActivity : ComponentActivity() {
                             )
                         }
                     }
+                    // #PIP-SEEK-SLIDER (2026-12-04): seek slider для ручной перемотки
+                    // в PiP режиме. Регресс: PlayerView давал seek bar, TextureView — нет.
+                    val p = player
+                    if (p != null && p.duration > 0) {
+                        val pos = p.currentPosition.coerceIn(0L, p.duration)
+                        val dur = p.duration
+                        Slider(
+                            value = pos.toFloat() / dur.toFloat(),
+                            onValueChange = { fraction ->
+                                val target = (fraction * dur).toLong()
+                                p.seekTo(target)
+                                // #GLOBAL-POSITION: обновляем глобальную позицию при ручной перемотке.
+                                re.pinok.service.VideoPlaybackBus.updatePosition(target, dur, p.isPlaying)
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .navigationBarsPadding(),
+                            colors = androidx.compose.material3.SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = Color.White,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -546,7 +574,12 @@ class VideoPipActivity : ComponentActivity() {
         exo.setHandleAudioBecomingNoisy(true)
         exo.setMediaItem(mediaItemBuilder.build())
         exo.prepare()
-        exo.seekTo(position)
+        // #GLOBAL-POSITION: приоритет — глобальная позиция из VideoPlaybackBus
+        // (если fullscreen плеер уже играл и записал позицию). Intent extra — fallback.
+        val globalPos = re.pinok.service.VideoPlaybackBus.sharedPositionMs
+        val seekPos = if (globalPos > 1000L) globalPos else position
+        exo.seekTo(seekPos)
+        AppLog.i(TAG, "#GLOBAL-POSITION: PiP seekTo=$seekPos (global=$globalPos intent=$position)")
         // #PIP-INHERIT-SETTINGS: скорость воспроизведения наследуется от видеоплеера.
         exo.setPlaybackSpeed(playbackRate)
         exo.playWhenReady = true
@@ -556,6 +589,12 @@ class VideoPipActivity : ComponentActivity() {
                 // режим — больше нет media3 PlayerView-контролов).
                 isPlayingState.value = playing
                 refreshPipParams()
+                // #GLOBAL-POSITION: пишем в VideoPlaybackBus при play/pause.
+                re.pinok.service.VideoPlaybackBus.updatePosition(
+                    exo.currentPosition.coerceAtLeast(0L),
+                    exo.duration.coerceAtLeast(0L),
+                    playing,
+                )
             }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
@@ -672,16 +711,30 @@ class VideoPipActivity : ComponentActivity() {
      */
     private fun returnToApp() {
         savePosition()
+        // #GLOBAL-POSITION: пишем позицию перед закрытием PiP — fullscreen плеер
+        // (если жив) или следующий open прочитает из VideoPlaybackBus.
+        val p = player
+        if (p != null) {
+            re.pinok.service.VideoPlaybackBus.updatePosition(
+                p.currentPosition.coerceAtLeast(0L),
+                p.duration.coerceAtLeast(0L),
+                p.isPlaying,
+            )
+        }
         player?.release()
         player = null
         try {
+            // #NAV-PRESERVE (2026-12-04): НЕ используем FLAG_ACTIVITY_RESET_TASK_IF_NEEDED —
+            // он сбрасывает nav stack до root → пользователь теряет местоположение
+            // (feed/post/comments). Вместо этого — REORDER_TO_FRONT: поднимает
+            // существующий task БЕЗ сброса навигации.
             val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
             if (launchIntent != null) {
                 launchIntent.addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                 )
                 startActivity(launchIntent)
-                AppLog.i(TAG, "returnToApp: brought app task to foreground")
+                AppLog.i(TAG, "returnToApp: brought app task to foreground (nav preserved)")
             } else {
                 AppLog.w(TAG, "returnToApp: launchIntent is null")
             }

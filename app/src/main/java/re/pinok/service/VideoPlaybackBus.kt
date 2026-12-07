@@ -61,6 +61,26 @@ object VideoPlaybackBus {
     @Volatile
     internal var videoKey: String = ""
 
+    // #GLOBAL-POSITION (2026-12-04): глобальная позиция воспроизведения —
+    // переживает переключение fullscreen ↔ PiP ↔ фон. Оба плеера (VideoPlayerScreen
+    // и VideoPipActivity) читают и пишут сюда. При смене режима новый плеер
+    // seekTo(sharedPositionMs) вместо передачи через Intent extras.
+    @Volatile
+    var sharedPositionMs: Long = 0L
+
+    @Volatile
+    var sharedDurationMs: Long = 0L
+
+    @Volatile
+    var sharedIsPlaying: Boolean = false
+
+    /** Обновить глобальную позицию (вызывается из active player — fullscreen или PiP). */
+    fun updatePosition(pos: Long, dur: Long, playing: Boolean) {
+        sharedPositionMs = pos
+        sharedDurationMs = dur
+        sharedIsPlaying = playing
+    }
+
     /** #VIDEO-BG-KEEP: жива ли сейчас композиция видео-экрана (экран-владелец). */
     @Volatile
     internal var screenAttached: Boolean = false

@@ -1997,22 +1997,41 @@ fun VideoPlayerScreen(
                 bufferedPositionMs = exoPlayer.bufferedPosition.toFloat()
                 durationMs = exoPlayer.duration.toFloat()
                 isPlaying = exoPlayer.isPlaying
+                // #GLOBAL-POSITION: пишем актуальную позицию в VideoPlaybackBus —
+                // PiP и фоновый сервис читают отсюда при переключении режима.
+                VideoPlaybackBus.updatePosition(
+                    exoPlayer.currentPosition.coerceAtLeast(0L),
+                    exoPlayer.duration.coerceAtLeast(0L),
+                    exoPlayer.isPlaying,
+                )
 
-                // #39 C2: restore saved position once after STATE_READY.
-                // #POS-LOCK-FIX (2026-12-06): восстановление — ТОЛЬКО для свежего
-                // плеера (стоит на 0). Если плеер переиспользован из
-                // VideoPlaybackBus после пересоздания активити на заблокированном
-                // экране, он продолжал играть в фоне — его живая позиция
-                // актуальна, а seekTo(saved) отбросил бы видео НАЗАД к моменту
-                // блокировки (потеря позиции после разблокировки).
+// #39 C2 + #GLOBAL-POSITION + #POS-LOCK-FIX: restore once after STATE_READY.
+                // Приоритет:
+                //   1) живой/переиспользованный плеер (продолжал играть в фоне на
+                //      блокировке) — его позиция актуальна, НЕ трогаем: seekTo
+                //      отбросил бы видео НАЗАД к моменту блокировки (#POS-LOCK-FIX);
+                //   2) глобальная позиция из VideoPlaybackBus (PiP/фон играл);
+                //   3) сохранённая позиция из PlaybackPositionStore;
+                //   4) 0.
                 if (!positionRestored && exoPlayer.playbackState == Player.STATE_READY && durationMs > 0) {
                     val livePos = exoPlayer.currentPosition
+                    val globalPos = VideoPlaybackBus.sharedPositionMs
                     val saved = re.pinok.media.PlaybackPositionStore.getPosition(videoPosKey)
-                    if (livePos <= 1000L && saved > 3000L && saved < (durationMs * 0.95f).toLong()) {
-                        exoPlayer.seekTo(saved)
-                        AppLog.i(TAG, "Restored video position: ${saved}ms")
-                    } else if (livePos > 1000L) {
-                        AppLog.i(TAG, "#POS-LOCK-FIX: skip restore — live player at ${livePos}ms (saved=${saved}ms)")
+                    if (livePos > 1000L) {
+                        AppLog.i(TAG, "#POS-LOCK-FIX: skip restore — live player at ${livePos}ms (global=${globalPos}ms saved=${saved}ms)")
+                    } else {
+                        val restorePos = when {
+                            globalPos > 3000L && globalPos < (durationMs * 0.95f).toLong() -> {
+                                AppLog.i(TAG, "#GLOBAL-POSITION: restoring from VideoPlaybackBus: ${globalPos}ms")
+                                globalPos
+                            }
+                            saved > 3000L && saved < (durationMs * 0.95f).toLong() -> {
+                                AppLog.i(TAG, "Restored video position: ${saved}ms")
+                                saved
+                            }
+                            else -> 0L
+                        }
+                        if (restorePos > 0L) exoPlayer.seekTo(restorePos)
                     }
                     positionRestored = true
                 }
