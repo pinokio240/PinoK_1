@@ -711,16 +711,30 @@ class VideoPipActivity : ComponentActivity() {
      */
     private fun returnToApp() {
         savePosition()
+        // #GLOBAL-POSITION: пишем позицию перед закрытием PiP — fullscreen плеер
+        // (если жив) или следующий open прочитает из VideoPlaybackBus.
+        val p = player
+        if (p != null) {
+            re.pinok.service.VideoPlaybackBus.updatePosition(
+                p.currentPosition.coerceAtLeast(0L),
+                p.duration.coerceAtLeast(0L),
+                p.isPlaying,
+            )
+        }
         player?.release()
         player = null
         try {
+            // #NAV-PRESERVE (2026-12-04): НЕ используем FLAG_ACTIVITY_RESET_TASK_IF_NEEDED —
+            // он сбрасывает nav stack до root → пользователь теряет местоположение
+            // (feed/post/comments). Вместо этого — REORDER_TO_FRONT: поднимает
+            // существующий task БЕЗ сброса навигации.
             val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
             if (launchIntent != null) {
                 launchIntent.addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                 )
                 startActivity(launchIntent)
-                AppLog.i(TAG, "returnToApp: brought app task to foreground")
+                AppLog.i(TAG, "returnToApp: brought app task to foreground (nav preserved)")
             } else {
                 AppLog.w(TAG, "returnToApp: launchIntent is null")
             }
