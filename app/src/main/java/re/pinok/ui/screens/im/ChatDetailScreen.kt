@@ -2220,8 +2220,17 @@ fun ChatDetailScreen(
                 val msg = messages.firstOrNull { it.id == messageId }
                 val msgCmid = if (msg != null) msg.conversationMessageId else null
                 val editRef = if (msgCmid != null && msgCmid > 0) msgCmid else messageId
+                // #EDIT-OPTIMISTIC-GUARD (2026-12-08): если editRef < 0 — это
+                // optimistic message ID (-System.currentTimeMillis()). VK API
+                // требует положительный cmid (int32). Редактирование невозможно
+                // пока LongPoll не заменит optimistic на реальный server message.
+                if (editRef <= 0) {
+                    errorText = "Сообщение ещё отправляется — подождите секунду и попробуйте снова"
+                    AppLog.w("ChatDetailScreen", "#EDIT-OPTIMISTIC-GUARD: editRef=$editRef (optimistic) — cannot edit yet")
+                    return@launch
+                }
                 if (msgCmid == null || msgCmid <= 0) {
-                    AppLog.w("ChatDetailScreen", "editMessage: cmid missing for msg id=$messageId, fallback to message_id")
+                    AppLog.w("ChatDetailScreen", "editMessage: cmid missing for msg id=$messageId, using message_id=$editRef")
                 }
                 // Список вложений, который уйдёт на сервер (null = не передавать).
                 val atts = editingAttachments ?: msg?.attachments
