@@ -6862,14 +6862,13 @@ class VKApiClient(
             }.toString()
             args["forward"] = forwardJson
         }
-        // #REPLY-WEB-GW: web-токен (vk1.a.*) для messages.send с forward (reply)
-        // — используем web gateway (forceWebGateway=true) когда есть replyCmid.
-        // Без reply — classic gateway (как раньше).
-        val json = if (replyCmid != null && replyCmid > 0) {
-            call("messages.send", args, forceWebGateway = true)
-        } else {
-            call("messages.send", args)
-        } ?: run {
+        // #SEND-WEB-GW-ALL (2026-12-08): ВСЕ messages.send через web gateway.
+        // Раньше: без reply — classic gateway. Проблема: при просмотре видео
+        // keepAlive() → token invalidation → web-токен обновлён, но classic
+        // gateway использует stale токен → messages.send fails → optimistic
+        // message не заменяется → edit на optimistic → cmid not int32.
+        // Web gateway всегда использует актуальный vk1.a.* токен.
+        val json = call("messages.send", args, forceWebGateway = true) ?: run {
             AppLog.w("VKApiClient", "messagesSend: call()=null err=${lastApiError} replyCmid=$replyCmid")
             return -1L
         }
