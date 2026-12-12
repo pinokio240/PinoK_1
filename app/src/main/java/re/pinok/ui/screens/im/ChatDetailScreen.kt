@@ -3096,43 +3096,56 @@ fun ChatDetailScreen(
                     // PHOTO-BATCH: сначала фото — photos-путь.
                     // #UPLOAD-STREAM: фото уходит в сеть стримингом прямо из Uri —
                     // temp-копия send_photo_*.jpg больше не создаётся.
+                    // #MULTI-PHOTO-RETRY (2026-12-08): авто-retry для failed uploads.
+                    // Раньше: фото #2..N падали на VK rate-limit → failedPhotos →
+                    // пользователь жмёт «отправить» снова для каждого. Теперь: при
+                    // failure — retry через 1с (max 2 попытки на фото). Задержка
+                    // между фото увеличена 300→500мс.
                     for ((photoIdx, p) in photos.withIndex()) {
                         val uri = p.uri
-                        try {
-                            val att = app.apiClient.uploadPhotoForMessageUri(peerId, uri, "image/*")
-                            if (att != null) {
-                                attachments += att
-                                AppLog.i("ChatDetailScreen", "batch photo uploaded: $att")
-                            } else {
-                                // Fix #137: token invalidated mid-batch → стоп и inline-диалог.
-                                if (app.tokenInvalidationTicks.value != tickBefore) {
-                                    AppLog.w("ChatDetailScreen", "batch: token invalidated mid-upload — stop")
-                                    authFailed = true
-                                    scope.launch { showSessionExpiredDialog = true }
+                        var photoUploaded = false
+                        for (attempt in 0..1) {
+                            if (authFailed) break
+                            try {
+                                val att = app.apiClient.uploadPhotoForMessageUri(peerId, uri, "image/*")
+                                if (att != null) {
+                                    attachments += att
+                                    photoUploaded = true
+                                    AppLog.i("ChatDetailScreen", "batch photo uploaded: $att (attempt ${attempt + 1})")
                                     break
+                                } else {
+                                    // Fix #137: token invalidated mid-batch → стоп.
+                                    if (app.tokenInvalidationTicks.value != tickBefore) {
+                                        AppLog.w("ChatDetailScreen", "batch: token invalidated mid-upload — stop")
+                                        authFailed = true
+                                        scope.launch { showSessionExpiredDialog = true }
+                                        break
+                                    }
+                                    if (attempt == 0) {
+                                        AppLog.w("ChatDetailScreen", "batch photo: upload failed for $uri — retry in 1s")
+                                        kotlinx.coroutines.delay(1000L)
+                                    }
                                 }
-                                // #MULTI-PHOTO-FIX: НЕ тихо пропускаем — запоминаем фото
-                                // для восстановления в pending + user-visible message ниже.
-                                // VK upload/save может падать на rapid-вызовах (#2..N):
-                                // delay(300) между итерациями ниже митигирует rate-limit.
-                                AppLog.w("ChatDetailScreen", "batch photo: upload failed for $uri — tracked for restore")
-                                failedPhotos += p
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                if (attempt == 0) {
+                                    AppLog.w("ChatDetailScreen", "batch photo: exception for $uri — retry in 1s: ${e.message}")
+                                    kotlinx.coroutines.delay(1000L)
+                                } else {
+                                    AppLog.e("ChatDetailScreen", "batch photo: exception for $uri — final fail", e)
+                                }
                             }
-                        } catch (ce: kotlinx.coroutines.CancellationException) {
-                            throw ce
-                        } catch (e: Exception) {
-                            // #MULTI-PHOTO-FIX: исключение из upload (сеть/IO/parse) —
-                            // трекаем как failed, не рвём батч (parity с null-веткой выше).
-                            AppLog.e("ChatDetailScreen", "batch photo: exception for $uri — tracked for restore", e)
+                        }
+                        if (!photoUploaded && !authFailed) {
+                            AppLog.w("ChatDetailScreen", "batch photo: final fail for $uri — tracked for restore")
                             failedPhotos += p
                         }
-                        // #MULTI-PHOTO-FIX: пауза 300мс между загрузками фото.
-                        // VK rate-limit'ит rapid consecutive photos.saveMessagesPhoto —
-                        // без задержки фото #2..N тихо падают и пользователь видит
-                        // «отправилось только одно». 300мс достаточно для VK (нативный
-                        // клиент делает паузу); 10 фото = +2.7с к загрузке — незаметно.
+                        // #MULTI-PHOTO-FIX: пауза 500мс между загрузками фото (было 300мс).
+                        // VK rate-limit'ит rapid consecutive photos.saveMessagesPhoto.
+                        // 500мс достаточно для VK; 10 фото = +4.5с — незаметно на Wi-Fi.
                         if (photoIdx < photos.lastIndex && !authFailed) {
-                            kotlinx.coroutines.delay(300L)
+                            kotlinx.coroutines.delay(500L)
                         }
                     }
                     // FILE-BATCH: затем файлы — photos/docs/video-пути.
