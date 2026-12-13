@@ -1930,6 +1930,11 @@ fun VideoPlayerScreen(
                             if (state == Player.STATE_READY) {
                                 playerError = null
                                 hasStarted = true
+                                // #VOL-SYNC (2026-12-08): при смене качества ABR audio
+                                // renderer пересоздаётся → volume может сброситься на
+                                // некоторых устройствах. Явно применяем текущий volume
+                                // (учитывая mute) при каждом STATE_READY.
+                                self.volume = if (isMuted) 0f else volume
                                 // #CLIP-HLS-DASH-START: успешное воспроизведение — сбрасываем
                                 // счётчик fallback-форматов (HTTP 400), чтобы следующая
                                 // ошибка снова начинала перебор с первого формата.
@@ -4781,9 +4786,12 @@ private fun VideoCommentsSheet(
     // к целевому комментарию (чтобы не скроллить заново после createComment/refresh).
     var hasScrolledToTarget by remember { mutableStateOf(false) }
 
-    // can_comment: 0 = комментарии отключены; null = API не отдал поле — ввод
-    // НЕ блокируем (VK вернёт ошибку на createComment, покажем её честно).
-    val commentsDisabled = video.canComment == 0
+    // #COMMENT-LENIENT (2026-12-08): canComment == 0 больше НЕ блокирует ввод.
+    // VK API возвращает can_comment=0 для части видео где комментарии работают.
+    // Ввод всегда разрешён — если VK реально отключил комментарии, createComment
+    // вернёт ошибку, покажем её честно. Раньше canComment==0 блокировал ввод →
+    // пользователь не мог комментировать видео из постов.
+    val commentsDisabled = false
 
     fun loadComments() {
         scope.launch {
