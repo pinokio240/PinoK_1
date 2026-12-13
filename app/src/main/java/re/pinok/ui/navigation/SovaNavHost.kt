@@ -1229,13 +1229,28 @@ fun SovaNavHost(
 
     // Sprint 1, P0-3 (#76): CaptchaDialog поверх всего — captcha может
     // потребоваться в любом запросе, независимо от активного экрана.
+    // #DRAWER-RIGHT-SIDE (2026-12-13): боковое меню справа → RTL-якорь
+    // ModalNavigationDrawer (sheet на END краю + свайп справа). Re-assert Ltr
+    // внутри drawerContent/content чтобы русские экраны/текст не зеркалились.
+    val drawerOnRight = prefsSnap?.uiDrawerOnRight == true
     Box {
+    CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalLayoutDirection provides
+            if (drawerOnRight) androidx.compose.ui.unit.LayoutDirection.Rtl
+            else androidx.compose.ui.unit.LayoutDirection.Ltr,
+    ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         // #247: ModalDrawerSheet с адаптивной шириной под fontScale.
         // Без modifier.width() drawer использует дефолт 360dp — слишком
         // узко для крупного шрифта, слишком широко для мелкого.
         drawerContent = {
+            // #DRAWER-RIGHT-SIDE: re-assert Ltr внутри drawerContent —
+            // текст/иконки листа не зеркалятся при RTL-якоре ModalNavigationDrawer.
+            CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalLayoutDirection provides
+                    androidx.compose.ui.unit.LayoutDirection.Ltr,
+            ) {
             ModalDrawerSheet(
                 modifier = Modifier
                     .width(drawerWidth)
@@ -1485,8 +1500,14 @@ fun SovaNavHost(
                     )
                 }
             }
+            } // #DRAWER-RIGHT-SIDE: close CompositionLocalProvider(Ltr) для drawerContent.
         },
     ) {
+        // #DRAWER-RIGHT-SIDE: re-assert Ltr для content — экраны не зеркалируются.
+        CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalLayoutDirection provides
+                androidx.compose.ui.unit.LayoutDirection.Ltr,
+        ) {
         Scaffold(
             // Hide-on-scroll (#299): connection ловит дельты скролла от
             // LazyColumn/verticalScroll внутри экранов и переключает
@@ -3624,8 +3645,10 @@ composable(Screen.CallsHistory.route) {
             }
             }
         }
+        } // #DRAWER-RIGHT-SIDE: close CompositionLocalProvider(Ltr) для content.
 
     }
+    } // #DRAWER-RIGHT-SIDE: close outer CompositionLocalProvider(RTL/Ltr) — ModalNavigationDrawer.
     // #57: GlobalMiniPlayer перенесён обратно в bottomBar Scaffold (в Column
     // с NavigationBar). Overlay в Box убран — он перекрывал NavigationBar.
     // Sprint 1, P0-3 (#76): captcha dialog — overlay поверх всего app.

@@ -1,3 +1,21 @@
+## 2026-12-13 — #DRAWER-RIGHT-SIDE: боковое меню справа (RTL-якорь)
+
+**Симптом**: при включении «боковое меню справа» в настройках drawer оказывался
+по центру экрана вместо правого края.
+
+**Причина**: Material3 ModalNavigationDrawer позиционирует sheet по LayoutDirection
+на уровне самого ModalNavigationDrawer, а НЕ по align-модификатору ModalDrawerSheet.
+Наивный `.align(Alignment.CenterEnd)` на sheet игнорируется → sheet по центру.
+
+**Фикс**: 
+- SovaPrefs: поле `uiDrawerOnRight: Boolean` (default false).
+- SettingsScreen: тоггл «Боковое меню справа» в UI-секции.
+- SovaNavHost: ModalNavigationDrawer обёрнут в `CompositionLocalProvider(
+  LocalLayoutDirection provides if(onRight) Rtl else Ltr)` → sheet якорится к END
+  краю + свайп с правого края. content + drawerContent re-assert Ltr чтобы русские
+  экраны/текст не зеркалились.
+- GuestDrawer: не тронут (pre-auth, без prefs).
+
 ## 2026-12-13 — #PHOTO-UPLOAD-V2: фикс отправки >4 фото (HEIC + fresh upload_url)
 
 **Симптом**: при прикреплении 4+ фото «отправляется только первое», остальные

@@ -2110,6 +2110,17 @@ private fun InterfaceTab(
                 checked = s.uiFixBottomBar,
             ) { scope.launch { app.prefs.setUiFixBottomBar(it) } }
         }
+        // #DRAWER-RIGHT-SIDE (2026-12-13): боковое меню справа (RTL-якорь
+        // ModalNavigationDrawer). При включении ModalNavigationDrawer оборачивается
+        // в CompositionLocalProvider(LocalLayoutDirection provides Rtl) → sheet
+        // якорится к правому краю + свайп справа; content/drawerContent re-assert Ltr.
+        item {
+            ToggleRow(
+                title = "Боковое меню справа",
+                subtitle = "Открывать боковое меню свайпом от правого края",
+                checked = s.uiDrawerOnRight,
+            ) { scope.launch { app.prefs.setUiDrawerOnRight(it) } }
+        }
 
         // Fix #228: масштаб стикер-фото в чате (0..40%, шаг 1%).
         item {

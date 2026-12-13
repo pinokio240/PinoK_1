@@ -134,6 +134,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
             // BOTTOMBAR-FIX: фиксация нижней панели (true = панель не скрывается
             // скроллом при просмотре контента, false = скрывается как раньше).
             uiFixBottomBar      = p[Keys.UI_FIX_BOTTOM_BAR]        ?: UI_FIX_BOTTOM_BAR_DEFAULT,
+            // #DRAWER-RIGHT-SIDE (2026-12-13): боковое меню справа (default false — слева, как раньше).
+            uiDrawerOnRight     = p[Keys.UI_DRAWER_ON_RIGHT]       ?: UI_DRAWER_ON_RIGHT_DEFAULT,
             // HOME-SCREEN: выбор «Главного экрана» (домашнего раздела). uiHomeEnabled —
             // тумблер включения настройки (default false = прежнее поведение: дом = Лента).
             // uiHomeRoute — PanelItem.key выбранного раздела (пусто = не выбран, значит Лента).
@@ -746,6 +748,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
     /** Fix #224: скорость анимаций интерфейса (0..100). 0 = выключены. */
     suspend fun setInterfaceAnimSpeed(v: Int)            = put(Keys.INTERFACE_ANIM_SPEED, v)
     suspend fun setUiFixBottomBar(v: Boolean)            = put(Keys.UI_FIX_BOTTOM_BAR, v)
+    /** #DRAWER-RIGHT-SIDE: боковое меню справа (RTL-якорь ModalNavigationDrawer). */
+    suspend fun setUiDrawerOnRight(v: Boolean)           = put(Keys.UI_DRAWER_ON_RIGHT, v)
     suspend fun setUiHomeEnabled(v: Boolean)             = put(Keys.UI_HOME_ENABLED, v)
     suspend fun setUiHomeRoute(v: String)                = put(Keys.UI_HOME_ROUTE, v)
     /** Fix #228: масштаб стикер-фото (0..40, % увеличения от оригинала). */
@@ -1700,6 +1704,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         /** Fix #224: скорость анимаций интерфейса (0..100%). 0 = выключены (snap). */
         val interfaceAnimSpeed: Int,
     val uiFixBottomBar: Boolean,
+        // #DRAWER-RIGHT-SIDE (2026-12-13): боковое меню справа (RTL-якорь ModalNavigationDrawer).
+        val uiDrawerOnRight: Boolean,
         val uiHomeEnabled: Boolean,
         val uiHomeRoute: String,
         /** Fix #228: масштаб стикер-фото (0..40, % увеличения от оригинала). */
@@ -2303,6 +2309,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val UI_SCALE             = floatPreferencesKey("ui_scale")
         val INTERFACE_ANIM_SPEED= intPreferencesKey("interface_anim_speed")
     val UI_FIX_BOTTOM_BAR           = booleanPreferencesKey("ui_fix_bottom_bar")
+        // #DRAWER-RIGHT-SIDE (2026-12-13): боковое меню справа.
+        val UI_DRAWER_ON_RIGHT           = booleanPreferencesKey("ui_drawer_on_right")
         val UI_HOME_ENABLED              = booleanPreferencesKey("ui_home_enabled")
         val UI_HOME_ROUTE                = stringPreferencesKey("ui_home_route")
         val STICKER_PHOTO_SCALE = intPreferencesKey("sticker_photo_scale")
@@ -2666,6 +2674,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         // предложения задаётся пользователем: 0.75 / 0.85 / 1.0 / 1.15 / 1.3.
         const val UI_SCALE_DEFAULT = 0.85f
         const val UI_FIX_BOTTOM_BAR_DEFAULT = true
+        // #DRAWER-RIGHT-SIDE (2026-12-13): default false — боковое меню слева (как раньше).
+        const val UI_DRAWER_ON_RIGHT_DEFAULT = false
         // HOME-SCREEN: default — настройка выключена (дом = Лента), выбранный раздел пуст.
         const val UI_HOME_ENABLED_DEFAULT = false
         const val UI_HOME_ROUTE_DEFAULT = ""
