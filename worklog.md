@@ -1,3 +1,47 @@
+## 2026-12-13 — #PHOTO-UPLOAD-V2: фикс отправки >4 фото (HEIC + fresh upload_url)
+
+**Симптом**: при прикреплении 4+ фото «отправляется только первое», остальные
+остаются миниатюрами, повторный «отправить» грузит по одному фото.
+
+**Лог** (`Новый текстовый документ (4).txt`, 6077 строк):
+- 40 вызовов `photos.getMessagesUploadServer`, всего 5 `photos.saveMessagesPhoto`
+- `photosUploadWallPhotoStream: empty photo/hash (attempt N/3)` × 27
+- `exhausted 3 retries — empty photo/hash: {"server":NNN,"photo":"","hash":...}` × 6
+- `HTTP 404 — client error, no retry` × 1
+
+**Причины (код + web-исследование)**:
+1. **upload_url переиспользовался для всех 3 ретраев** — VK upload URL одноразовый
+   (подтверждено vk_api/python273: fresh URL на каждое фото). 2-я/3-я попытка
+   шли на «потраченный» URL → пустой `photo`.
+2. **HEIC не транскодировался** — Android photo picker отдаёт HEIC на Android 12+,
+   ChatDetailScreen передавал MIME `"image/*"` → `ext="jpg"` но байты raw HEIC.
+   VK upload-сервер не декодирует HEIC (нет HEVC-лицензии) → пустой `photo`.
+   (web: VK принимает только JPG/PNG/GIF/BMP; HEIC не поддерживается)
+3. **HTTP 404 = hard fail без ретрая** — протухший URL давал 404 и фото терялось,
+   хотя свежий URL на следующем attempt решил бы проблему.
+4. **Стрим переоткрывался на каждый ретрай** — `UriStreamRequestBody.writeTo`
+   переоткрывал `contentResolver.openInputStream` → нестабильно на picker URIs.
+
+**Фикс #PHOTO-UPLOAD-V2** (`VKApiClient.kt`):
+- `photosUploadWallPhotoBytes(peerId, bytes)`: свежий `photosGetMessagesUploadServer`
+  на КАЖДОЙ из 3 попыток ретрая (раньше 1 URL на все).
+- Байты читаются ОДИН РАЗ в `uploadPhotoForMessageUri` → ByteArray → кэш для ретраев.
+- `isHeicBytes()` — определение HEIC по magic bytes (ftypheic/ftypheix/ftypmif1/ftypmsf1).
+- `transcodeHeicToJpegBytes()` — HEIC→JPEG через BitmapFactory (quality 92).
+- `uploadPhotoForMessageUri`: read bytes → detect HEIC → transcode → upload JPEG.
+- HTTP 404/410 теперь retryable (свежий URL на следующем attempt), 400/401/403 — no retry.
+- Multipart filename всегда `photo.jpg` (после транскода всегда JPEG).
+- Поле `photo` (было верно) — не трогалось (web: wrong field name → error 4606, не пустой photo).
+
+**Web-источники**:
+- vk_api/upload.py (python273): fresh upload_url per photo
+- VK forum topic-17680044_27222577: empty photo = server-side decode failure (HEIC)
+- SO 79956428: group tokens get broken v2/bulk_upload URL (PinoK uses user token — OK)
+- Habr 464285: canonical 3-step flow, field name `photo`
+
+**Затронутые файлы**: VKApiClient.kt (photosUploadWallPhotoBytes + isHeicBytes +
+transcodeHeicToJpegBytes + uploadPhotoForMessageUri body), ChatDetailScreen.kt (realMime query если возможно).
+
 ---
 Task ID: RESEARCH-CLIPS-GAP-ANALYSIS
 Agent: subagent (Explore)

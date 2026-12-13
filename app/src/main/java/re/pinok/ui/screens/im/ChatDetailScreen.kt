@@ -3107,7 +3107,11 @@ fun ChatDetailScreen(
                         for (attempt in 0..1) {
                             if (authFailed) break
                             try {
-                                val att = app.apiClient.uploadPhotoForMessageUri(peerId, uri, "image/*")
+                                // #PHOTO-UPLOAD-V2 (2026-12-13): реальный MIME для логов/диагностики.
+                                // Magic-byte HEIC-детект в uploadPhotoForMessageUri сработает и при "image/*",
+                                // но явный MIME даёт корректный лог (image/heic → transcode→JPEG).
+                                val realMime = try { app.contentResolver.getType(uri) } catch (_: Exception) { null } ?: "image/*"
+                                val att = app.apiClient.uploadPhotoForMessageUri(peerId, uri, realMime)
                                 if (att != null) {
                                     attachments += att
                                     photoUploaded = true
