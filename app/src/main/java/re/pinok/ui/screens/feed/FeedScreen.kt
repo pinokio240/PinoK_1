@@ -607,6 +607,10 @@ fun FeedScreen(
             // FeedScreen не использует это поле — реальное значение подгрузится из
             // SovaPrefs при первом collect.
             pipSizePercent = re.pinok.data.local.SovaPrefs.PIP_SIZE_PERCENT_DEFAULT,
+            // #DRAWER-RIGHT-SIDE (2026-12-13): uiDrawerOnRight добавлен в Snapshot —
+            // initial обязан передавать его (тот же класс бага, что Fix #100/#110).
+            // Default false — как в SovaPrefs (боковое меню слева).
+            uiDrawerOnRight = re.pinok.data.local.SovaPrefs.UI_DRAWER_ON_RIGHT_DEFAULT,
             audioQuality = re.pinok.data.local.AudioQuality.Q192,
             // P0.18: storiesSwipeHints добавлен в Snapshot — initial-конструкция
             // обязана передавать его (default true, как в SovaPrefs).
