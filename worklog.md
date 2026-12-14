@@ -1,3 +1,33 @@
+## 2026-12-13 — #LOCK-RESUME-FIX: самовоспроизведение видео при блокировке
+
+**Симптом**: пользователь открыл видео, посмотрел, поставил на паузу, заблокировал
+телефон → видео начинает играть в фоне (самовоспроизведение), плеер на lock screen
+не отображается.
+
+**Причина** (`VideoPlayerScreen.kt`):
+- ON_START (стр. 2347): `exoPlayer.playWhenReady = true` gated только `autoplayEnabled`
+  (настройка «автозапуск при открытии видео», default true) — НЕ пауз-памятью.
+  При разблокировке ON_START безусловно ставит playWhenReady=true → самовоспроизведение.
+- ON_STOP (стр. 2373): при `backgroundPlayEnabled=true` НЕ паузит → playWhenReady
+  сохраняет значение пользователя. Но ON_START всё равно форсирует true.
+- «Нет плеера на lock screen»: `VideoPlaybackBus.onBackgrounded()` (стр. 222)
+  стартует foreground-сервис с MediaStyle только при `player.isPlaying==true`.
+  Пауза → isPlaying=false → сервис не поднят → нет MediaSession → нет UI.
+  Это следствие — звук без UI.
+
+**Фикс #LOCK-RESUME-FIX** (минимальный, 3 строки):
+- `var wasPlayingBeforeStop by remember { mutableStateOf(false) }` — состояние паузы.
+- ON_STOP: `wasPlayingBeforeStop = p.playWhenReady` ДО ветки pause/background
+  (захват ДО того как `backgroundPlayEnabled=false` вызовет pause()).
+- ON_START: `if (autoplayEnabled && wasPlayingBeforeStop)` вместо `if (autoplayEnabled)`.
+- Resume только если видео ИГРАЛО до блокировки. Пауза переживает lock/unlock.
+
+**Каскады** (исчезают после фикса корня): позиция desync на unlock, нет системных
+media-кнопок для паузы звука, FLAG_KEEP_SCREEN_ON реассертится, двойной звук с музыкой.
+Отдельные: утечка MediaSession при смене видео в фоне — не тронуто (отдельная задача).
+
+**Затронутые файлы**: VideoPlayerScreen.kt (3 строки), worklog.md.
+
 ## 2026-12-13 — #DRAWER-RIGHT-SIDE: боковое меню справа (RTL-якорь)
 
 **Симптом**: при включении «боковое меню справа» в настройках drawer оказывался

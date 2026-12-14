@@ -1976,6 +1976,10 @@ fun VideoPlayerScreen(
 
     // #39 C2: restore + save playback position for video.
     var positionRestored by remember(resolvedVideo) { mutableStateOf(false) }
+    // #LOCK-RESUME-FIX (2026-12-13): запоминаем playWhenReady на момент ON_STOP
+    // (до возможного pause). На ON_START resume только если ИГРАЛО до блокировки,
+    // а не по autoplayEnabled (настройка автозапуска при открытии — не пауз-память).
+    var wasPlayingBeforeStop by remember { mutableStateOf(false) }
     var lastVideoSaveTs by remember { mutableLongStateOf(0L) }
     val videoPosKey = remember(resolvedVideo, okMetadata) {
         // OK-IMPL-1 (Stage 3b): для OK-видео ключ позиции — "ok_<movieId>",
@@ -2340,10 +2344,11 @@ fun VideoPlayerScreen(
                             AppLog.i(TAG, "#POS-SYNC: position synced after ON_START — pos=${currentPositionMs}ms dur=${durationMs}ms playing=${p.isPlaying}")
                         }
                         VideoPlaybackBus.onForegrounded()
-                        // #VIDEO-AUTOPLAY: только если включено в настройках. Иначе
-                        // возврат из фона не должен форсировать play — пользователь
-                        // сам ставил на паузу.
-                        if (autoplayEnabled) {
+                        // #LOCK-RESUME-FIX (2026-12-13): resume на ON_START только если видео ИГРАЛО
+                        // до блокировки (wasPlayingBeforeStop). Раньше gated по autoplayEnabled —
+                        // настройке автозапуска при открытии, не пауз-памяти → самовоспроизведение
+                        // после разблокировки хотя пользователь ставил паузу.
+                        if (autoplayEnabled && wasPlayingBeforeStop) {
                             exoPlayer.playWhenReady = true
                         }
                         // W30-STABILITY: восстановление после STOP — reapplied
@@ -2357,6 +2362,7 @@ fun VideoPlayerScreen(
                         // НЕ переиспользуется (URL mismatch), восстановление пойдёт
                         // с актуальной позиции, а не с устаревшего чекпоинта.
                         exoPlayer.let { p ->
+                            wasPlayingBeforeStop = p.playWhenReady   // #LOCK-RESUME-FIX: capture BEFORE pause branch
                             val pos = p.currentPosition
                             if (pos > 3000L) {
                                 re.pinok.media.PlaybackPositionStore.savePosition(videoPosKey, pos)
