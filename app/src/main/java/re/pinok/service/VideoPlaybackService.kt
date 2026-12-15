@@ -53,17 +53,16 @@ class VideoPlaybackService : MediaSessionService() {
     @Volatile
     private var seekStepSec: Int = 10
 
-    // #LOCK-PAUSE-STOP (2026-12-15): когда пользователь ставит паузу (UI кнопка /
-    // lock-screen MediaSession PAUSE / media-key), сервис останавливается →
-    // MediaSession освобождается → lock-screen PLAY не может авто-возобновить
-    // паузу. Audio-focus loss / becoming-noisy / suppressed НЕ останавливают
-    // сервис (плеер может возобновиться при AUDIOFOCUS_GAIN).
+    // #LOCK-PAUSE-STOP (2026-12-15): user/system pause → stopSelf → MediaSession released.
+    // AUDIO_FOCUS_LOSS/AUDIO_BECOMING_NOISY не останавливают сервис (плеер может
+    // возобновиться). PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED удалён — константы
+    // НЕТ в media3 (compile error); при suppression звук всё равно не играет,
+    // stopSelf безопасен.
     private val pauseStopListener = object : androidx.media3.common.Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!playWhenReady
                 && reason != androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
-                && reason != androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
-                && reason != androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED) {
+                && reason != androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
                 // #POS-SAVE-SERVICE (2026-12-15): сохраняем позицию ДО stopSelf —
                 // иначе currentPosition между последним polling-tick и release теряется.
                 savePositionSnapshot()

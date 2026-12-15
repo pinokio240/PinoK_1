@@ -1,3 +1,10 @@
+## 2026-12-15 — #COMPILE-FIX: PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED
+
+**VideoPlaybackService.kt:67**: PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED не существует
+в media3 (проверено по исходникам Google Maven: только USER_REQUEST/AUDIO_FOCUS_LOSS/
+AUDIO_BECOMING_NOISY/REMOTE/END_OF_MEDIA_ITEM) → Unresolved reference. Удалён из
+условия pauseStopListener. SUPPRESSED-пауза → stopSelf безопасен (звук не играет).
+
 ## 2026-12-15 — #STATE-ENDED-LEAK-FIX + #STATE-IDLE-GUARD + #FLUSH-IO: MEDIUM фиксы
 
 **#STATE-ENDED-LEAK-FIX**: VideoPlaybackService STATE_ENDED listener был анонимным
