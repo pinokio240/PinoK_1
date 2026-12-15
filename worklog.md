@@ -1,3 +1,24 @@
+## 2026-12-15 — #LOCK-PAUSE-STOP: фикс самовоспроизведения при блокировке (persists)
+
+**Симптом**: пользователь поставил видео на паузу, заблокировал телефон → видео
+самовоспроизводится в фоне. Фикс #LOCK-RESUME-FIX (a0497ec) закрыл ON_START, но
+auto-resume происходил ВО ВРЕМЯ блокировки через MediaSession.
+
+**Причина**: VideoPlaybackService остаётся живым после паузы пользователя →
+MediaSession принимает PLAY-команды (lock-screen кнопка, Bluetooth media-key,
+система) → media3 маршрутизирует COMMAND_PLAY напрямую на ExoPlayer → auto-resume.
+Дополнительно: VideoPlaybackBus.onBackgrounded guard на player.isPlaying вместо
+player.playWhenReady → buffering edge case (playWhenReady=true, isPlaying=false) →
+сервис НЕ стартовал → нет MediaSession → звук без UI.
+
+**Фикс**:
+- VideoPlaybackService: Player.Listener.onPlayWhenReadyChanged → stopSelf() при
+  user/system pause (reason != AUDIO_FOCUS_LOSS, != AUDIO_BECOMING_NOISY, != SUPPRESSED).
+  Сервис останавливается → MediaSession освобождается → lock-screen PLAY не может
+  авто-возобновить паузу.
+- VideoPlaybackBus.onBackgrounded: guard player.isPlaying → player.playWhenReady.
+  Buffering edge case → сервис стартует, lock-screen UI есть.
+
 ## 2026-12-13 — #EMOJI-STICKER-ALL-COMMENTS: пикчер смайлов/стикеров во все комментарии
 
 **Задача**: к любым комментариям/постам во всех местах где можно оставить сообщение —

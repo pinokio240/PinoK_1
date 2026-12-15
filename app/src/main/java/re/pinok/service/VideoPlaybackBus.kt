@@ -219,7 +219,11 @@ object VideoPlaybackBus {
         appContext = ctx
         val player = playerRef
         // Уведомление имеет смысл только когда есть ЧТО слушать (играющее видео).
-        if (player != null && player.isPlaying && !serviceRunning) {
+        // #LOCK-PAUSE-STOP (2026-12-15): guard на playWhenReady (не isPlaying) —
+        // buffering edge case: playWhenReady=true, isPlaying=false (STATE_BUFFERING)
+        // → сервис стартует, MediaSession создаётся, lock-screen UI появляется.
+        // Раньше isPlaying=false → сервис НЕ стартовал → звук без UI после добуферизации.
+        if (player != null && player.playWhenReady && !serviceRunning) {
             val intent = Intent(ctx, VideoPlaybackService::class.java)
             try {
                 ContextCompat.startForegroundService(ctx, intent)
