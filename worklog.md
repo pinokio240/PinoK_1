@@ -1,3 +1,14 @@
+## 2026-12-15 — #VIDEO-COLDSTART: первый тап play теряется (controller timeout)
+
+**Симптом**: после запуска приложения / auth flow первый тап play на видео не
+срабатывает — «controller не подключился за 3.6с ... команда потеряна, нужен
+повторный тап».
+
+**Причина**: PlayerConnection.withController бюджет 3.6с — MediaController не
+успевает bind к PlayerService после auth flow / service restart.
+
+**Фикс**: бюджет расширен 3.6с → 8.0с. Лог-сообщения обновлены.
+
 ## 2026-12-15 — #TXT-OVERSIZE-DOC: HTTP 413 при отправке длинного текста
 
 **Симптом**: при отправке длинного текста (445KB логката) как messages.send message=
