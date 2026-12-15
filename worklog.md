@@ -1,3 +1,26 @@
+## 2026-12-13 — #EMOJI-STICKER-ALL-COMMENTS: пикчер смайлов/стикеров во все комментарии
+
+**Задача**: к любым комментариям/постам во всех местах где можно оставить сообщение —
+пикчер для отправки смайлов и стикеров. Элементы перезаимствованы из отправки сообщений.
+
+**Источник**: ChatDetailScreen.kt — EmojiStickerPanel (private inline), EMOJI_LIST,
+EmojiStickerTabChip, StickerAnimationCache.
+
+**Фикс**:
+- Извлечён shared-компонент `app/src/main/java/re/pinok/ui/components/EmojiStickerPanel.kt`
+  (EmojiStickerPanel + EMOJI_LIST + EmojiStickerTabChip + StickerAnimationCache, internal).
+- ChatDetailScreen.kt: импортирует shared-компонент (inline def удалены).
+- API: videoCreateComment + photosCreateComment — добавлен stickerId: Long? = null.
+  wallCreateComment уже имел stickerId. board/channels — без sticker_id (VK не поддерживает).
+- Подключено в 6 экранах комментариев:
+  1. PostDetailScreen — заменён EmojiGridPanel на EmojiStickerPanel (теперь стикеры работают).
+  2. VideoPlayerScreen — пикчер + панель + sendStickerForVideoComment (videoCreateComment).
+  3. ClipInteractionsSheet — пикчер + панель + wallCreateComment(stickerId).
+  4. FeedScreen CommentsBottomSheet — пикчер + панель + wallCreateComment(stickerId).
+  5. BoardTopicScreen — пикчер + панель (emoji-only, стикеры недоступны для board).
+  6. AdminCommentsScreen — пикчер + панель (внутри AlertDialog ответа, wallCreateComment).
+- Паттерн sendSticker: lookup pack → wallCreateComment(message="", stickerId=...) → reload.
+
 ## 2026-12-13 — #LOCK-RESUME-FIX: самовоспроизведение видео при блокировке
 
 **Симптом**: пользователь открыл видео, посмотрел, поставил на паузу, заблокировал

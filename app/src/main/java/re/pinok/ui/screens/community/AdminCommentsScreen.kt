@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -32,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,6 +124,13 @@ fun AdminCommentsScreen(
     // и id текущего юзера (для isOwnComment в CommentItem).
     var sharingComment by remember { mutableStateOf<Comment?>(null) }
     val currentUserId = remember { app.tokenStorage.load()?.userId ?: 0L }
+    // #EMOJI-STICKER-ALL-COMMENTS: пикчер эмодзи+стикеров в диалоге ответа админа.
+    // wall.createComment(sticker_id) — VK поддерживает. Панель живёт в AlertDialog.
+    var showEmojiPanel by remember { mutableStateOf(false) }
+    var emojiStickerTab by remember { mutableIntStateOf(0) }
+    var stickerPacks by remember { mutableStateOf<List<re.pinok.data.model.StickerPack>>(emptyList()) }
+    var stickerLoading by remember { mutableStateOf(false) }
+    var selectedStickerPack by remember { mutableIntStateOf(0) }
 
     fun loadCommentsAll() {
         scope.launch {
@@ -290,6 +299,67 @@ fun AdminCommentsScreen(
                 if (ok) loadCommentsAll()
             } catch (e: Exception) {
                 AppLog.e("AdminComments", "delete failed", e)
+                toastShort(context, "Ошибка: ${e.message}")
+            } finally {
+                busyCommentId = null
+            }
+        }
+    }
+
+    // #EMOJI-STICKER-ALL-COMMENTS: ленивая загрузка паков стикеров при открытии панели.
+    LaunchedEffect(showEmojiPanel) {
+        if (showEmojiPanel && stickerPacks.isEmpty() && !stickerLoading) {
+            stickerLoading = true
+            try {
+                val purchased = app.apiClient.storeGetStickerPacks()
+                val purchasedIds = purchased.map { it.id }.toHashSet()
+                val catalog = app.apiClient.storeGetStickerCatalog()
+                val unpurchased = catalog.filter { it.id !in purchasedIds }
+                stickerPacks = purchased + unpurchased
+                re.pinok.ui.components.StickerAnimationCache.populate(stickerPacks)
+            } catch (e: Exception) {
+                AppLog.e("AdminComments", "loadStickers error", e)
+            } finally {
+                stickerLoading = false
+            }
+        }
+    }
+
+    // #EMOJI-STICKER-ALL-COMMENTS: отправка стикера как ответ админа.
+    // wall.createComment(sticker_id, reply_to_comment) — VK поддерживает.
+    fun sendStickerForAdminReply(entry: RecentComment, stickerId: Int) {
+        if (busyCommentId != null) return
+        var foundPack: re.pinok.data.model.StickerPack? = null
+        for (pack in stickerPacks) {
+            if (pack.stickers?.any { it.stickerId == stickerId } == true) {
+                foundPack = pack; break
+            }
+        }
+        val isPurchased = foundPack?.purchased != false
+        if (!isPurchased) {
+            toastShort(context, "Платный стикер — купите пак в VK, чтобы отправить")
+            return
+        }
+        busyCommentId = entry.comment.id
+        scope.launch {
+            try {
+                val newId = app.apiClient.wallCreateComment(
+                    ownerId = -groupId,
+                    postId = entry.postId,
+                    message = "",
+                    stickerId = stickerId.toLong(),
+                    replyToComment = entry.comment.id,
+                )
+                if (newId > 0L) {
+                    toastShort(context, "Стикер отправлен")
+                    replyEntry = null
+                    showEmojiPanel = false
+                    loadCommentsAll()
+                } else {
+                    toastShort(context, "Ошибка: ${app.apiClient.lastApiError ?: "не удалось отправить стикер"}")
+                }
+            } catch (e: Exception) {
+                AppLog.e("AdminComments", "sendStickerForAdminReply failed", e)
                 toastShort(context, "Ошибка: ${e.message}")
             } finally {
                 busyCommentId = null
@@ -551,13 +621,41 @@ fun AdminCommentsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
-                    OutlinedTextField(
-                        value = message,
-                        onValueChange = { message = it },
-                        label = { Text("Текст ответа") },
-                        enabled = busyCommentId == null,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    // Поле + кнопка-переключатель пикера эмодзи/стикеров.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = message,
+                            onValueChange = { message = it },
+                            label = { Text("Текст ответа") },
+                            enabled = busyCommentId == null,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        // #EMOJI-STICKER-ALL-COMMENTS: переключатель пикера.
+                        IconButton(onClick = { showEmojiPanel = !showEmojiPanel }) {
+                            Icon(
+                                Icons.Outlined.EmojiEmotions,
+                                contentDescription = "Эмодзи и стикеры",
+                                tint = if (showEmojiPanel) MaterialTheme.colorScheme.primary
+                                       else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    // #EMOJI-STICKER-ALL-COMMENTS: пикчер эмодзи+стикеров внутри диалога.
+                    if (showEmojiPanel) {
+                        re.pinok.ui.components.EmojiStickerPanel(
+                            tab = emojiStickerTab,
+                            onTabChange = { emojiStickerTab = it },
+                            emojis = re.pinok.ui.components.EMOJI_LIST,
+                            emojiOnClick = { emoji -> message += emoji },
+                            stickerPacks = stickerPacks,
+                            stickerLoading = stickerLoading,
+                            selectedStickerPack = selectedStickerPack,
+                            onSelectStickerPack = { selectedStickerPack = it },
+                            onStickerClick = { sendStickerForAdminReply(reply, it) },
+                            onDismiss = { showEmojiPanel = false },
+                        )
+                    }
                 }
             },
             confirmButton = {

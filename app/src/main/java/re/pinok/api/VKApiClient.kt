@@ -4967,14 +4967,28 @@ class VKApiClient(
         }
     }
 
-    /** photos.createComment — комментарий к фото. */
-    suspend fun photosCreateComment(ownerId: Long, photoId: Long, message: String): Boolean {
+    /**
+     * photos.createComment — комментарий к фото.
+     *
+     * #EMOJI-STICKER-ALL-COMMENTS: добавлен stickerId — VK photos.createComment
+     * поддерживает sticker_id (отправляется только если > 0).
+     */
+    suspend fun photosCreateComment(
+        ownerId: Long,
+        photoId: Long,
+        message: String,
+        stickerId: Long? = null,
+    ): Boolean {
         if (isOffline()) return false
-        val json = call("photos.createComment", mapOf(
+        val args = mutableMapOf(
             "owner_id" to ownerId.toString(),
             "photo_id" to photoId.toString(),
             "message" to message,
-        )) ?: return false
+        )
+        if (stickerId != null && stickerId > 0L) {
+            args["sticker_id"] = stickerId.toString()
+        }
+        val json = call("photos.createComment", args) ?: return false
         return json.has("response")
     }
 
@@ -4993,12 +5007,15 @@ class VKApiClient(
      * @param videoId ID видео.
      * @param message текст комментария.
      * @param replyToComment id комментария для ответа (threaded reply), 0 = новый.
+     * @param stickerId id стикера VK (#EMOJI-STICKER-ALL-COMMENTS) — отправляется
+     *                  только если > 0. VK video.createComment поддерживает sticker_id.
      */
     suspend fun videoCreateComment(
         ownerId: Long,
         videoId: Long,
         message: String,
         replyToComment: Long? = null,
+        stickerId: Long? = null,
     ): Long {
         if (isOffline()) return -1L
         val args = mutableMapOf(
@@ -5008,6 +5025,10 @@ class VKApiClient(
         )
         if (replyToComment != null && replyToComment > 0L) {
             args["reply_to_comment"] = replyToComment.toString()
+        }
+        // #EMOJI-STICKER-ALL-COMMENTS: sticker_id для video.createComment.
+        if (stickerId != null && stickerId > 0L) {
+            args["sticker_id"] = stickerId.toString()
         }
         val json = call("video.createComment", args) ?: return -1L
         return try {

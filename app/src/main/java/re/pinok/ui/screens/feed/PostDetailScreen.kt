@@ -3,6 +3,7 @@ package re.pinok.ui.screens.feed
 
 import android.Manifest
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -220,6 +221,12 @@ fun PostDetailScreen(
     var pendingCommentFiles by remember { mutableStateOf<List<PendingCommentFile>>(emptyList()) }
     // Fix #237 (emoji-панель): вставка эмодзи в текст комментария.
     var showEmojiPanel by remember { mutableStateOf(false) }
+    // #EMOJI-STICKER-ALL-COMMENTS: пикчер эмодзи+стикеров (shared из ChatDetailScreen).
+    // showEmojiPanel теперь управляет EmojiStickerPanel (заменил EmojiGridPanel).
+    var emojiStickerTab by remember { mutableIntStateOf(0) }
+    var stickerPacks by remember { mutableStateOf<List<re.pinok.data.model.StickerPack>>(emptyList()) }
+    var stickerLoading by remember { mutableStateOf(false) }
+    var selectedStickerPack by remember { mutableIntStateOf(0) }
     // Расширенный пикер (Музыка/Видео/Фото/Документы) — общий с чатом компонент AttachmentPickerSheet.
     var showAttachmentPicker by remember { mutableStateOf(false) }
     var attachmentPickerTab by remember { mutableStateOf(AttachmentPickerTab.Music) }
@@ -1054,20 +1061,112 @@ fun PostDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            // Fix #237 (emoji): панель эмодзи над полем ввода.
+            // #EMOJI-STICKER-ALL-COMMENTS: shared пикчер эмодзи+стикеров (из ChatDetailScreen).
+            // Заменил EmojiGridPanel — теперь и эмодзи, и стикеры через wall.createComment(sticker_id).
+            // Загрузка паков стикеров — ленивая, при первом открытии панели.
+            LaunchedEffect(showEmojiPanel) {
+                if (showEmojiPanel && stickerPacks.isEmpty() && !stickerLoading) {
+                    stickerLoading = true
+                    try {
+                        val purchased = app.apiClient.storeGetStickerPacks()
+                        val purchasedIds = purchased.map { it.id }.toHashSet()
+                        val catalog = app.apiClient.storeGetStickerCatalog()
+                        val unpurchased = catalog.filter { it.id !in purchasedIds }
+                        stickerPacks = purchased + unpurchased
+                        re.pinok.ui.components.StickerAnimationCache.populate(stickerPacks)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLog.e("PostDetail", "loadStickers error", e)
+                    } finally {
+                        stickerLoading = false
+                    }
+                }
+            }
+            // #EMOJI-STICKER-ALL-COMMENTS: отправка стикера как комментарий.
+            // wall.createComment(sticker_id=...) — VK поддерживает. message="".
+            // Стикер-комментарий тут же подтягивается через wall.getComment (с attachment).
+            suspend fun sendStickerForComment(stickerId: Int) {
+                var foundPack: re.pinok.data.model.StickerPack? = null
+                for (pack in stickerPacks) {
+                    if (pack.stickers?.any { it.stickerId == stickerId } == true) {
+                        foundPack = pack; break
+                    }
+                }
+                val isPurchased = foundPack?.purchased != false
+                if (!isPurchased) {
+                    Toast.makeText(ctx, "Платный стикер — купите пак в VK, чтобы отправить", Toast.LENGTH_LONG).show()
+                    return
+                }
+                val replyToCommentId = replyingToComment?.id
+                val p = post ?: return
+                val serverCommentId = app.apiClient.wallCreateComment(
+                    ownerId = p.ownerId,
+                    postId = p.id,
+                    message = "",
+                    stickerId = stickerId.toLong(),
+                    replyToComment = replyToCommentId,
+                )
+                if (serverCommentId > 0) {
+                    // P0.46-comments-display: тянем реальный объект (с sticker attachment).
+                    val fetched = app.apiClient.wallGetComment(
+                        ownerId = p.ownerId,
+                        commentId = serverCommentId,
+                    )
+                    if (fetched.comments.isNotEmpty()) {
+                        val realComment = fetched.comments.first()
+                        profiles = (profiles + fetched.profiles)
+                        val parentStack = realComment.replyToComment
+                            ?: realComment.parentsStack?.firstOrNull()
+                        if (parentStack != null && parentStack > 0L) {
+                            val existing = threadReplies[parentStack].orEmpty()
+                            threadReplies = threadReplies.toMutableMap().apply {
+                                put(parentStack, existing + realComment)
+                            }
+                        } else {
+                            localComments = localComments + realComment
+                        }
+                        val currentPost = fetchedPost ?: holderPost
+                        if (currentPost != null) {
+                            fetchedPost = currentPost.copy(comments = currentPost.comments?.copy(
+                                count = (currentPost.comments?.count ?: 0) + 1,
+                            ))
+                        }
+                    }
+                    inputText = ""
+                    replyingToComment = null
+                    showEmojiPanel = false
+                } else {
+                    Toast.makeText(ctx, "Не удалось отправить стикер", Toast.LENGTH_SHORT).show()
+                }
+            }
+            // Панель эмодзи+стикеров над полем ввода.
             if (showEmojiPanel) {
-                EmojiGridPanel(
-                    onEmojiClick = { emoji -> inputText += emoji },
-                    onBackspace = {
-                        if (inputText.isNotEmpty()) {
-                            // Удаляем последний code point (корректно для эмодзи-суррогатов).
-                            inputText = inputText.dropLast(
-                                if (inputText.last().isHighSurrogate() && inputText.length >= 2) 2 else 1
-                            )
+                re.pinok.ui.components.EmojiStickerPanel(
+                    tab = emojiStickerTab,
+                    onTabChange = { newTab ->
+                        emojiStickerTab = newTab
+                    },
+                    emojis = re.pinok.ui.components.EMOJI_LIST,
+                    emojiOnClick = { emoji -> inputText += emoji },
+                    stickerPacks = stickerPacks,
+                    stickerLoading = stickerLoading,
+                    selectedStickerPack = selectedStickerPack,
+                    onSelectStickerPack = { selectedStickerPack = it },
+                    onStickerClick = { stickerId ->
+                        scope.launch {
+                            sending = true
+                            try {
+                                sendStickerForComment(stickerId)
+                            } catch (e: Exception) {
+                                AppLog.e("PostDetail", "sendSticker error", e)
+                                Toast.makeText(ctx, "Не удалось отправить стикер", Toast.LENGTH_SHORT).show()
+                            } finally {
+                                sending = false
+                            }
                         }
                     },
                     onDismiss = { showEmojiPanel = false },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             // Поле ввода комментария.
@@ -2472,95 +2571,3 @@ private fun CommentFileChip(pf: PendingCommentFile, onRemove: () -> Unit) {
     }
 }
 
-/**
- * Fix #237 (emoji): панель эмодзи для вставки в текст комментария.
- * Прокручиваемая сетка 8×N популярных эмодзи + кнопка ⌫ (backspace).
- * Стикеры НЕ поддерживаются VK wall.createComment — поэтому только эмодзи.
- */
-@Composable
-private fun EmojiGridPanel(
-    onEmojiClick: (String) -> Unit,
-    onBackspace: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    // Кураторская подборка ~128 эмодзи (смайлы + жесты + сердца + символы).
-    val emojis = listOf(
-        "😀","😃","😄","😁","😆","😅","😂","🤣",
-        "🙂","😉","😊","😇","🥰","😍","🤩","😘",
-        "😋","😛","😜","🤪","😝","🤑","🤗","🤭",
-        "🤫","🤔","🤐","🤨","😐","😑","😶","😏",
-        "😒","🙄","😬","🤥","😌","😔","😪","🤤",
-        "😴","😷","🤒","🤕","🤢","🤮","🥵","🥶",
-        "😵","🤯","🤠","🥳","😎","🤓","🧐","😕",
-        "😟","🙁","😮","😯","😲","😳","🥺","😦",
-        "😧","😨","😰","😥","😢","😭","😱","😖",
-        "😣","😞","😓","😩","😫","🥱","😤","😡",
-        "😠","🤬","😈","👿","💀","💩","🤡","👻",
-        "👍","👎","👌","✌️","🤞","🤟","🤘","🤙",
-        "👈","👉","👆","👇","☝️","✋","🤚","🖐",
-        "👋","🤝","🙏","💪","🦾","🤳","👀","🧠",
-        "❤️","🧡","💛","💚","💙","💜","🖤","🤍",
-        "🤎","💔","❣️","💕","💞","💓","💗","💖",
-        "🎉","🎊","🎁","🎂","🌹","🌸","🌺","🌻",
-        "🔥","⭐","🌟","✨","⚡","💯","✅","❌",
-    )
-    Column(
-        modifier = modifier
-            .height(240.dp)
-            .background(MaterialTheme.colorScheme.surface)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Эмодзи",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
-            )
-            // Backspace — удаляет последний символ (с учётом суррогатов).
-            IconButton(
-                onClick = onBackspace,
-                modifier = Modifier.size(36.dp),
-            ) {
-                Text("⌫", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.size(36.dp),
-            ) {
-                Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-            }
-        }
-        val cols = 8
-        val rows = (emojis.size + cols - 1) / cols
-        for (r in 0 until rows) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                for (c in 0 until cols) {
-                    val idx = r * cols + c
-                    if (idx < emojis.size) {
-                        Text(
-                            text = emojis[idx],
-                            fontSize = 24.sp,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clickable { onEmojiClick(emojis[idx]) }
-                                .padding(2.dp),
-                        )
-                    } else {
-                        Spacer(Modifier.size(36.dp))
-                    }
-                }
-            }
-        }
-    }
-} 

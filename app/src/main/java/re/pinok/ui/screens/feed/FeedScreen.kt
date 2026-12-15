@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
@@ -3031,6 +3032,13 @@ private fun CommentsBottomSheet(
     var attachedFileName by remember { mutableStateOf<String?>(null) }
     var attachmentString by remember { mutableStateOf<String?>(null) }
     var showAttachMenu by remember { mutableStateOf(false) }
+    // #EMOJI-STICKER-ALL-COMMENTS: пикчер эмодзи+стикеров в инлайн-шите ленты.
+    // wall.createComment(sticker_id) — VK поддерживает.
+    var showEmojiPanel by remember { mutableStateOf(false) }
+    var emojiStickerTab by remember { mutableIntStateOf(0) }
+    var stickerPacks by remember { mutableStateOf<List<re.pinok.data.model.StickerPack>>(emptyList()) }
+    var stickerLoading by remember { mutableStateOf(false) }
+    var selectedStickerPack by remember { mutableIntStateOf(0) }
     // Расширенный пикер (Музыка/Видео/Фото/Документы) — общий с чатом и комментариями к посту.
     var showAttachmentPicker by remember { mutableStateOf(false) }
     var attachmentPickerTab by remember { mutableStateOf(AttachmentPickerTab.Music) }
@@ -3160,6 +3168,81 @@ private fun CommentsBottomSheet(
     }
     LaunchedEffect(post.id) {
         loadComments()
+    }
+
+    // #EMOJI-STICKER-ALL-COMMENTS: ленивая загрузка паков стикеров при открытии панели.
+    LaunchedEffect(showEmojiPanel) {
+        if (showEmojiPanel && stickerPacks.isEmpty() && !stickerLoading) {
+            stickerLoading = true
+            try {
+                val purchased = app.apiClient.storeGetStickerPacks()
+                val purchasedIds = purchased.map { it.id }.toHashSet()
+                val catalog = app.apiClient.storeGetStickerCatalog()
+                val unpurchased = catalog.filter { it.id !in purchasedIds }
+                stickerPacks = purchased + unpurchased
+                re.pinok.ui.components.StickerAnimationCache.populate(stickerPacks)
+            } catch (e: Exception) {
+                AppLog.e("CommentsBottomSheet", "loadStickers error", e)
+            } finally {
+                stickerLoading = false
+            }
+        }
+    }
+
+    // #EMOJI-STICKER-ALL-COMMENTS: отправка стикера как комментарий в инлайн-шите ленты.
+    // wall.createComment(sticker_id) — VK поддерживает. message="".
+    fun sendStickerForFeedComment(stickerId: Int) {
+        var foundPack: re.pinok.data.model.StickerPack? = null
+        for (pack in stickerPacks) {
+            if (pack.stickers?.any { it.stickerId == stickerId } == true) {
+                foundPack = pack; break
+            }
+        }
+        val isPurchased = foundPack?.purchased != false
+        if (!isPurchased) {
+            android.widget.Toast.makeText(
+                ctx, "Платный стикер — купите пак в VK, чтобы отправить",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        val replyTarget = replyingToComment
+        val replyToCommentId: Long? = if (replyTarget != null && replyTarget.id > 0) replyTarget.id else null
+        scope.launch {
+            sending = true
+            try {
+                val id = app.apiClient.wallCreateComment(
+                    post.ownerId, post.id, "",
+                    stickerId = stickerId.toLong(),
+                    replyToComment = replyToCommentId,
+                )
+                if (id > 0) {
+                    inputText = ""
+                    replyingToComment = null
+                    showEmojiPanel = false
+                    val reloaded = loadComments()
+                    if (reloaded) {
+                        localComments = emptyList()
+                    }
+                } else {
+                    val apiErr = app.apiClient.lastApiError
+                    android.widget.Toast.makeText(
+                        ctx,
+                        if (apiErr != null && apiErr.isNotBlank())
+                            "Не удалось отправить стикер: $apiErr"
+                        else "Не удалось отправить стикер",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } catch (e: Exception) {
+                AppLog.e("CommentsBottomSheet", "sendStickerForFeedComment error", e)
+                android.widget.Toast.makeText(
+                    ctx, "Ошибка: ${e.message}", android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            } finally {
+                sending = false
+            }
+        }
     }
 
     // P0.46-unify-comments: ShareSheet для комментария из CommentsBottomSheet.
@@ -3388,6 +3471,21 @@ private fun CommentsBottomSheet(
             }
 
             // Поле ввода нового комментария с вложениями
+            // #EMOJI-STICKER-ALL-COMMENTS: панель эмодзи+стикеров над полем ввода.
+            if (showEmojiPanel) {
+                re.pinok.ui.components.EmojiStickerPanel(
+                    tab = emojiStickerTab,
+                    onTabChange = { emojiStickerTab = it },
+                    emojis = re.pinok.ui.components.EMOJI_LIST,
+                    emojiOnClick = { emoji -> inputText += emoji },
+                    stickerPacks = stickerPacks,
+                    stickerLoading = stickerLoading,
+                    selectedStickerPack = selectedStickerPack,
+                    onSelectStickerPack = { selectedStickerPack = it },
+                    onStickerClick = { sendStickerForFeedComment(it) },
+                    onDismiss = { showEmojiPanel = false },
+                )
+            }
             // P0.39-IME-UNIFY: ModalBottomSheet не наследует внешние insets,
             // поэтому windowInsetsPadding(ime.union(navbar)) — самоуправление.
             Row(
@@ -3466,6 +3564,16 @@ private fun CommentsBottomSheet(
                     maxLines = 3,
                     shape = RoundedCornerShape(20.dp),
                 )
+                Spacer(modifier = Modifier.width(4.dp))
+                // #EMOJI-STICKER-ALL-COMMENTS: кнопка-переключатель пикера.
+                IconButton(onClick = { showEmojiPanel = !showEmojiPanel }) {
+                    Icon(
+                        Icons.Outlined.EmojiEmotions,
+                        contentDescription = "Эмодзи и стикеры",
+                        tint = if (showEmojiPanel) MaterialTheme.colorScheme.primary
+                               else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Spacer(modifier = Modifier.width(4.dp))
                 TextButton(
                     onClick = {

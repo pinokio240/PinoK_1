@@ -89,6 +89,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 // Fix #383 #COMMUNITY-VIDEO-PARITY: иконки действий (комментарии/поделиться).
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Forum
@@ -4775,6 +4776,13 @@ private fun VideoCommentsSheet(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var sending by remember { mutableStateOf(false) }
     var newComment by remember { mutableStateOf("") }
+    // #EMOJI-STICKER-ALL-COMMENTS: пикчер эмодзи+стикеров для комментариев видео.
+    // Стикеры через video.createComment(sticker_id) — VK поддерживает.
+    var showEmojiPanel by remember { mutableStateOf(false) }
+    var emojiStickerTab by remember { mutableIntStateOf(0) }
+    var stickerPacks by remember { mutableStateOf<List<re.pinok.data.model.StickerPack>>(emptyList()) }
+    var stickerLoading by remember { mutableStateOf(false) }
+    var selectedStickerPack by remember { mutableIntStateOf(0) }
     // P0.46-unify-comments: шаринг комментария (wall_reply{video.ownerId}_{cid})
     // и id текущего юзера (для isOwnComment в CommentItem).
     var sharingComment by remember { mutableStateOf<Comment?>(null) }
@@ -4833,6 +4841,75 @@ private fun VideoCommentsSheet(
     }
 
     LaunchedEffect(video.ownerId, video.id) { loadComments() }
+
+    // #EMOJI-STICKER-ALL-COMMENTS: ленивая загрузка паков стикеров при первом
+    // открытии панели. Купленные + каталог (как в ChatDetailScreen.loadStickers).
+    LaunchedEffect(showEmojiPanel) {
+        if (showEmojiPanel && stickerPacks.isEmpty() && !stickerLoading) {
+            stickerLoading = true
+            try {
+                val purchased = app.apiClient.storeGetStickerPacks()
+                val purchasedIds = purchased.map { it.id }.toHashSet()
+                val catalog = app.apiClient.storeGetStickerCatalog()
+                val unpurchased = catalog.filter { it.id !in purchasedIds }
+                stickerPacks = purchased + unpurchased
+                re.pinok.ui.components.StickerAnimationCache.populate(stickerPacks)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "loadStickers error", e)
+            } finally {
+                stickerLoading = false
+            }
+        }
+    }
+
+    // #EMOJI-STICKER-ALL-COMMENTS: отправка стикера как комментарий к видео.
+    // video.createComment(sticker_id=...) — VK поддерживает. message="".
+    fun sendStickerForVideoComment(stickerId: Int) {
+        var foundPack: re.pinok.data.model.StickerPack? = null
+        for (pack in stickerPacks) {
+            if (pack.stickers?.any { it.stickerId == stickerId } == true) {
+                foundPack = pack; break
+            }
+        }
+        val isPurchased = foundPack?.purchased != false
+        if (!isPurchased) {
+            android.widget.Toast.makeText(
+                context, "Платный стикер — купите пак в VK, чтобы отправить",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        scope.launch {
+            sending = true
+            try {
+                val cid = app.apiClient.videoCreateComment(
+                    ownerId = video.ownerId,
+                    videoId = video.id,
+                    message = "",
+                    stickerId = stickerId.toLong(),
+                )
+                if (cid > 0) {
+                    newComment = ""
+                    showEmojiPanel = false
+                    loadComments() // перезагружаем список с сервера (стикер придёт как attachment)
+                } else {
+                    android.widget.Toast.makeText(
+                        context, "Не удалось отправить стикер",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } catch (e: Exception) {
+                AppLog.e(TAG, "sendStickerForVideoComment error", e)
+                android.widget.Toast.makeText(
+                    context, "Ошибка: ${e.message}", android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            } finally {
+                sending = false
+            }
+        }
+    }
 
     // P0.46-unify-comments: ShareSheet для комментария видео.
     val sComment = sharingComment
@@ -5002,6 +5079,21 @@ private fun VideoCommentsSheet(
                         .padding(horizontal = 24.dp, vertical = 14.dp),
                 )
             } else {
+                // #EMOJI-STICKER-ALL-COMMENTS: панель эмодзи+стикеров над полем ввода.
+                if (showEmojiPanel) {
+                    re.pinok.ui.components.EmojiStickerPanel(
+                        tab = emojiStickerTab,
+                        onTabChange = { emojiStickerTab = it },
+                        emojis = re.pinok.ui.components.EMOJI_LIST,
+                        emojiOnClick = { emoji -> newComment += emoji },
+                        stickerPacks = stickerPacks,
+                        stickerLoading = stickerLoading,
+                        selectedStickerPack = selectedStickerPack,
+                        onSelectStickerPack = { selectedStickerPack = it },
+                        onStickerClick = { sendStickerForVideoComment(it) },
+                        onDismiss = { showEmojiPanel = false },
+                    )
+                }
                 // P0.39-IME-UNIFY: ModalBottomSheet не наследует внешние insets,
                 // поэтому windowInsetsPadding(ime.union(navbar)) — самоуправление.
                 Row(
@@ -5019,6 +5111,15 @@ private fun VideoCommentsSheet(
                         enabled = !sending,
                         maxLines = 3,
                     )
+                    // #EMOJI-STICKER-ALL-COMMENTS: кнопка-переключатель пикера.
+                    IconButton(onClick = { showEmojiPanel = !showEmojiPanel }) {
+                        Icon(
+                            Icons.Outlined.EmojiEmotions,
+                            contentDescription = "Эмодзи и стикеры",
+                            tint = if (showEmojiPanel) MaterialTheme.colorScheme.primary
+                                   else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Spacer(Modifier.width(8.dp))
                     IconButton(
                         onClick = {

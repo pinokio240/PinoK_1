@@ -79,6 +79,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -2361,6 +2362,12 @@ private fun ComposerRow(
     val ctx = LocalContext.current
     // B-FIX-B: from_group (1 = постить от имени сообщества). Гейт showFromGroup.
     var fromGroup by remember { mutableStateOf(0) }
+    // #EMOJI-STICKER-ALL-COMMENTS: таб пикера внутри ComposerRow.
+    // Board API (board.createComment) НЕ поддерживает sticker_id → стикеры недоступны.
+    // stickerPacks не загружаем (бессмысленно). sticker tab перехватывается в onTabChange
+    // → Toast «Стикеры недоступны для комментариев в темах».
+    var emojiStickerTab by remember { mutableIntStateOf(0) }
+    var selectedStickerPack by remember { mutableIntStateOf(0) }
 
     Column(
         modifier = Modifier
@@ -2490,23 +2497,41 @@ private fun ComposerRow(
                 }
             }
         }
-        // COMPOSER-REUSE: emoji panel — упрощённая сетка популярных эмодзи
-        // (PostDetailScreen EmojiGridPanel здесь избыточен — board-композер компактнее).
+        // #EMOJI-STICKER-ALL-COMMENTS: shared пикчер эмодзи+стикеров (из ChatDetailScreen).
+        // Board API (board.createComment) НЕ поддерживает sticker_id → стикеры недоступны.
+        // stickerPacks НЕ загружаем (бессмысленно для board). При попытке переключиться на
+        // таб «Стикеры» или тапе по стикеру — Toast с пояснением. Фактически emoji-only.
         if (showEmojiPanel) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf("😀", "😂", "❤️", "👍", "🔥", "🎉", "😍", "😎").forEach { emoji ->
-                    Text(
-                        text = emoji,
-                        fontSize = 24.sp,
-                        modifier = Modifier.clickable { onTextChange(text + emoji) },
-                    )
-                }
-            }
+            re.pinok.ui.components.EmojiStickerPanel(
+                tab = emojiStickerTab,
+                onTabChange = { newTab ->
+                    if (newTab == 1) {
+                        // Перехват: стикеры недоступны для комментариев в темах (VK board API).
+                        Toast.makeText(
+                            ctx,
+                            "Стикеры недоступны для комментариев в темах",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        // остаёмся на табе эмодзи (emojiStickerTab не меняем)
+                    } else {
+                        emojiStickerTab = newTab
+                    }
+                },
+                emojis = re.pinok.ui.components.EMOJI_LIST,
+                emojiOnClick = { emoji -> onTextChange(text + emoji) },
+                stickerPacks = emptyList(),
+                stickerLoading = false,
+                selectedStickerPack = selectedStickerPack,
+                onSelectStickerPack = { selectedStickerPack = it },
+                onStickerClick = {
+                    Toast.makeText(
+                        ctx,
+                        "Стикеры недоступны для комментариев в темах",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                onDismiss = { onShowEmojiPanelChange(false) },
+            )
         }
         // B-FIX-B (TRACER-2 gap): Switch «От имени сообщества» (from_group).
         // VK API board.createComment(from_group=1) постит от имени сообщества;
