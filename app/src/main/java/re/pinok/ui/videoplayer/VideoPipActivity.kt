@@ -960,11 +960,35 @@ class VideoPipActivity : ComponentActivity() {
 
     override fun onStop() {
         savePosition()
+        // #POS-SAVE-PIP (2026-12-15): updatePosition в onStop/onDestroy —
+        // иначе sharedPositionMs stale, restore приоритет globalPos > saved
+        // ведёт к устаревшей позиции (прыжок назад).
+        val p = player
+        if (p != null) {
+            re.pinok.service.VideoPlaybackBus.updatePosition(
+                p.currentPosition,
+                p.duration.coerceAtLeast(0L),
+                p.isPlaying,
+                posKey ?: ""
+            )
+        }
         super.onStop()
     }
 
     override fun onDestroy() {
         savePosition()
+        // #POS-SAVE-PIP (2026-12-15): updatePosition в onStop/onDestroy —
+        // иначе sharedPositionMs stale, restore приоритет globalPos > saved
+        // ведёт к устаревшей позиции (прыжок назад).
+        val p = player
+        if (p != null) {
+            re.pinok.service.VideoPlaybackBus.updatePosition(
+                p.currentPosition,
+                p.duration.coerceAtLeast(0L),
+                p.isPlaying,
+                posKey ?: ""
+            )
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 unregisterReceiver(pipReceiver)

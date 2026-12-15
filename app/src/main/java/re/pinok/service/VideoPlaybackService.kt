@@ -65,9 +65,29 @@ class VideoPlaybackService : MediaSessionService() {
                 && reason != androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
                 && reason != androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
                 && reason != androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED) {
+                // #POS-SAVE-SERVICE (2026-12-15): сохраняем позицию ДО stopSelf —
+                // иначе currentPosition между последним polling-tick и release теряется.
+                savePositionSnapshot()
                 AppLog.i("VideoPlaybackService", "#LOCK-PAUSE-STOP: pause (reason=$reason) → stopSelf → MediaSession released")
                 stopSelf()
             }
+        }
+    }
+
+    // #POS-SAVE-SERVICE (2026-12-15): снимок позиции в VideoPlaybackBus +
+    // PlaybackPositionStore перед stopSelf/release — закрывает Gap A
+    // (сервис не pollил sharedPositionMs во время фоновой игры → currentPosition
+    // между последним VideoPlayerScreen polling-tick и release терялся).
+    private fun savePositionSnapshot() {
+        val p = VideoPlaybackBus.playerRef ?: return
+        val key = VideoPlaybackBus.videoKey
+        if (key.isBlank()) return
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        if (pos > 3000L) {
+            re.pinok.media.PlaybackPositionStore.savePosition(key, pos)
+            re.pinok.media.PlaybackPositionStore.flush()
+            VideoPlaybackBus.updatePosition(pos, p.duration.coerceAtLeast(0L), false, key)
+            AppLog.i("VideoPlaybackService", "#POS-SAVE-SERVICE: saved $pos ms (key=$key)")
         }
     }
 
@@ -391,6 +411,9 @@ class VideoPlaybackService : MediaSessionService() {
         // #LOCK-PAUSE-STOP (2026-12-15): снимаем pause-stop listener ДО релиза
         // сессии/плеера — иначе повторный stopSelf/callback при release.
         VideoPlaybackBus.playerRef?.removeListener(pauseStopListener)
+        // #POS-SAVE-SERVICE (2026-12-15): снимаем позицию ДО release orphan —
+        // иначе currentPosition теряется при releaseOrphanedPlayer.
+        savePositionSnapshot()
         val session = mediaSession
         if (session != null) {
             session.release()

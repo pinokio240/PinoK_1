@@ -1,3 +1,21 @@
+## 2026-12-15 — #POS-SAVE-SERVICE + #POS-SAVE-PIP + #POS-SYNC-BUS: аудит позиции
+
+**Аудит**: положение видео при возврате из фона — PARTIAL. Happy path работает
+(player reused → livePos; URL mismatch → #POS-SUBSTITUTE; lock/unlock → #POS-LOCK-FIX).
+3 пробела:
+
+**Gap A (MEDIUM-HIGH)**: VideoPlaybackService не pollил sharedPositionMs во время
+фоновой игры → currentPosition между последним VideoPlayerScreen polling-tick и
+release терялся. Фикс: savePositionSnapshot() в pauseStopListener (до stopSelf) +
+onDestroy (до releaseOrphanedPlayer) → PlaybackPositionStore + VideoPlaybackBus.
+
+**Gap B (MEDIUM)**: PiP не updatePosition в onStop/onDestroy → sharedPositionMs
+stale, restore приоритет globalPos > saved ищет к устаревшей позиции (прыжок назад).
+Фикс: VideoPlaybackBus.updatePosition в onStop + onDestroy рядом с savePosition().
+
+**Gap C (LOW)**: ON_START #POS-SYNC не updatePosition → sharedPositionMs устаревает
+на ~200ms. Фикс: updatePosition в #POS-SYNC блоке.
+
 ## 2026-12-15 — #VIDEO-COLDSTART: первый тап play теряется (controller timeout)
 
 **Симптом**: после запуска приложения / auth flow первый тап play на видео не

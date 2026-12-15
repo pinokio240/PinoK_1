@@ -2342,6 +2342,9 @@ fun VideoPlayerScreen(
                             bufferedPositionMs = p.bufferedPosition.toFloat()
                             durationMs = p.duration.toFloat()
                             isPlaying = p.isPlaying
+                            // #POS-SYNC-BUS (2026-12-15): синхронизируем и VideoPlaybackBus —
+                            // иначе sharedPositionMs устаревает на ~200ms до следующего polling-tick.
+                            VideoPlaybackBus.updatePosition(p.currentPosition, p.duration.coerceAtLeast(0L), p.isPlaying, videoPosKey)
                             AppLog.i(TAG, "#POS-SYNC: position synced after ON_START — pos=${currentPositionMs}ms dur=${durationMs}ms playing=${p.isPlaying}")
                         }
                         VideoPlaybackBus.onForegrounded()
