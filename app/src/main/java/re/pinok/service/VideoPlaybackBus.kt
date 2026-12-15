@@ -223,7 +223,9 @@ object VideoPlaybackBus {
         // buffering edge case: playWhenReady=true, isPlaying=false (STATE_BUFFERING)
         // → сервис стартует, MediaSession создаётся, lock-screen UI появляется.
         // Раньше isPlaying=false → сервис НЕ стартовал → звук без UI после добуферизации.
-        if (player != null && player.playWhenReady && !serviceRunning) {
+        // #STATE-IDLE-GUARD (2026-12-15): не стартуем сервис для STATE_IDLE —
+        // playWhenReady=true но нет media item → сервис без звука без auto-cleanup.
+        if (player != null && player.playWhenReady && player.playbackState != androidx.media3.common.Player.STATE_IDLE && !serviceRunning) {
             val intent = Intent(ctx, VideoPlaybackService::class.java)
             try {
                 ContextCompat.startForegroundService(ctx, intent)

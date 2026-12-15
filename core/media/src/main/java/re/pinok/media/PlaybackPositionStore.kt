@@ -7,6 +7,10 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import re.pinok.util.AppLog
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * #39 C2: Persistent playback position — позиция воспроизведения аудио/видео
@@ -47,6 +51,10 @@ object PlaybackPositionStore {
     @Volatile
     private var dirty: Boolean = false
 
+    // #FLUSH-IO (2026-12-15): disk write на Dispatchers.IO — не блокирует main thread.
+    // savePosition() обновляет in-memory map синхронно, flush() асинхронно пишет на диск.
+    private val flushScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
     fun init(context: Context) {
         if (appContext != null) return
         synchronized(this) {
@@ -82,31 +90,36 @@ object PlaybackPositionStore {
     }
 
     private fun saveToDisk() {
-        try {
-            val ctx = appContext ?: return
-            val file = File(ctx.filesDir, FILE_NAME)
+        // #FLUSH-IO (2026-12-15): вызывается на Dispatchers.IO (через flushScope) —
+        // не блокирует main thread. synchronized: main thread может параллельно
+        // мутировать positions (savePosition) — snapshot/iteration под lock.
+        synchronized(this) {
+            try {
+                val ctx = appContext ?: return
+                val file = File(ctx.filesDir, FILE_NAME)
 
-            // LRU-обрезка: если записей слишком много — оставляем последние MAX_ENTRIES.
-            if (positions.size > MAX_ENTRIES) {
-                val toKeep = positions.entries.toList()
-                    .takeLast(MAX_ENTRIES)
-                    .associate { it.toPair() }
-                positions = LinkedHashMap(toKeep)
-            }
+                // LRU-обрезка: если записей слишком много — оставляем последние MAX_ENTRIES.
+                if (positions.size > MAX_ENTRIES) {
+                    val toKeep = positions.entries.toList()
+                        .takeLast(MAX_ENTRIES)
+                        .associate { it.toPair() }
+                    positions = LinkedHashMap(toKeep)
+                }
 
-            val obj = JsonObject()
-            val now = System.currentTimeMillis()
-            for ((key, pos) in positions) {
-                val entry = JsonObject()
-                entry.addProperty("posMs", pos)
-                entry.addProperty("date", now)
-                obj.add(key, entry)
+                val obj = JsonObject()
+                val now = System.currentTimeMillis()
+                for ((key, pos) in positions) {
+                    val entry = JsonObject()
+                    entry.addProperty("posMs", pos)
+                    entry.addProperty("date", now)
+                    obj.add(key, entry)
+                }
+                file.writeText(Gson().toJson(obj))
+                lastSaveTs = now
+                dirty = false
+            } catch (e: Exception) {
+                AppLog.w(TAG, "saveToDisk failed: ${e.message}")
             }
-            file.writeText(Gson().toJson(obj))
-            lastSaveTs = now
-            dirty = false
-        } catch (e: Exception) {
-            AppLog.w(TAG, "saveToDisk failed: ${e.message}")
         }
     }
 
@@ -124,11 +137,15 @@ object PlaybackPositionStore {
      */
     fun savePosition(mediaId: String, posMs: Long) {
         if (posMs < MIN_SAVE_POS_MS) return
-        positions[mediaId] = posMs
-        dirty = true
+        // #FLUSH-IO (2026-12-15): in-memory map update синхронно под lock,
+        // disk write — асинхронно на Dispatchers.IO (не блокирует main thread).
+        synchronized(this) {
+            positions[mediaId] = posMs
+            dirty = true
+        }
         val now = System.currentTimeMillis()
         if (now - lastSaveTs > SAVE_INTERVAL_MS) {
-            saveToDisk()
+            flushScope.launch { saveToDisk() }
         }
     }
 
@@ -137,15 +154,21 @@ object PlaybackPositionStore {
      * гарантирует, что последняя позиция не потеряется при убивании процесса.
      */
     fun flush() {
-        if (dirty) saveToDisk()
+        // #FLUSH-IO (2026-12-15): disk write на Dispatchers.IO — не блокирует main thread
+        // (8+ call-sites: VideoPlaybackService.savePositionSnapshot, VideoPipActivity
+        // onStop/onDestroy, VideoPlayerScreen.onDispose/ON_STOP).
+        if (dirty) flushScope.launch { saveToDisk() }
     }
 
     /** Удалить позицию (при дослушивании трека до конца). */
     fun clearPosition(mediaId: String) {
-        if (positions.remove(mediaId) != null) {
-            dirty = true
-            saveToDisk()
+        // #FLUSH-IO (2026-12-15): map remove синхронно под lock, disk write на IO.
+        val removed = synchronized(this) {
+            val r = positions.remove(mediaId) != null
+            if (r) dirty = true
+            r
         }
+        if (removed) flushScope.launch { saveToDisk() }
     }
 
     /** Ключ для видео: "v_ownerId_videoId". */

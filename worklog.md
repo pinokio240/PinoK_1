@@ -1,3 +1,16 @@
+## 2026-12-15 — #STATE-ENDED-LEAK-FIX + #STATE-IDLE-GUARD + #FLUSH-IO: MEDIUM фиксы
+
+**#STATE-ENDED-LEAK-FIX**: VideoPlaybackService STATE_ENDED listener был анонимным
+(не удалялся в onDestroy) → GC-утечка this@Service через live ExoPlayer. Сохранён в
+private val stateEndedListener, removeListener в onDestroy.
+
+**#STATE-IDLE-GUARD**: VideoPlaybackBus.onBackgrounded guard не проверял STATE_IDLE
+→ playWhenReady=true но нет media item → сервис без звука без auto-cleanup. Добавлен
+player.playbackState != STATE_IDLE в guard.
+
+**#FLUSH-IO**: PlaybackPositionStore.flush() делал sync file write на main thread
+→ ANR risk (8+ call-sites). Disk write перенесён на Dispatchers.IO.
+
 ## 2026-12-15 — #SEND-WEB-GW-REMAINING + #GUEST-DRAWER-RTL + #ADMIN-DIALOG-OVERFLOW: MEDIUM
 
 **#SEND-WEB-GW-REMAINING**: sendPostToChat + messagesSendToPeer добавлен

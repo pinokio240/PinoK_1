@@ -9,7 +9,6 @@ import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
@@ -69,6 +68,18 @@ class VideoPlaybackService : MediaSessionService() {
                 // иначе currentPosition между последним polling-tick и release теряется.
                 savePositionSnapshot()
                 AppLog.i("VideoPlaybackService", "#LOCK-PAUSE-STOP: pause (reason=$reason) → stopSelf → MediaSession released")
+                stopSelf()
+            }
+        }
+    }
+
+    // #STATE-ENDED-LEAK-FIX (2026-12-15): сохраняем ref на STATE_ENDED listener —
+    // иначе анонимный object захватывает this@Service, GC-утечка через live ExoPlayer
+    // (listener снимается в onDestroy вместе с pauseStopListener).
+    private val stateEndedListener = object : androidx.media3.common.Player.Listener {
+        override fun onPlaybackStateChanged(state: Int) {
+            if (state == androidx.media3.common.Player.STATE_ENDED) {
+                AppLog.i("VideoPlaybackService", "STATE_ENDED → stopSelf (orphan release в onDestroy)")
                 stopSelf()
             }
         }
@@ -250,14 +261,10 @@ class VideoPlaybackService : MediaSessionService() {
         // (releaseOrphanedPlayer, guard по screenAttached — если экран уже
         // (пере)присоединился, плеер живёт дальше). Без этого после ENDED
         // уведомление/сессия висели до смерти процесса.
-        player.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
-                    AppLog.i("VideoPlaybackService", "STATE_ENDED — stopSelf (orphan release в onDestroy)")
-                    stopSelf()
-                }
-            }
-        })
+        // #STATE-ENDED-LEAK-FIX (2026-12-15): listener вынесен в private val
+        // stateEndedListener — снимается в onDestroy (иначе анонимный object
+        // захватывает this@Service → GC-утечка через live ExoPlayer).
+        player.addListener(stateEndedListener)
         // #LOCK-PAUSE-STOP (2026-12-15): после сборки MediaSession и
         // регистрации STATE_ENDED-listener'а вешаем pause-stop listener —
         // user/system pause → stopSelf → MediaSession released.
@@ -411,6 +418,9 @@ class VideoPlaybackService : MediaSessionService() {
         // #LOCK-PAUSE-STOP (2026-12-15): снимаем pause-stop listener ДО релиза
         // сессии/плеера — иначе повторный stopSelf/callback при release.
         VideoPlaybackBus.playerRef?.removeListener(pauseStopListener)
+        // #STATE-ENDED-LEAK-FIX (2026-12-15): снимаем STATE_ENDED listener —
+        // иначе анонимный object захватывает this@Service, GC-утечка через live ExoPlayer.
+        VideoPlaybackBus.playerRef?.removeListener(stateEndedListener)
         // #POS-SAVE-SERVICE (2026-12-15): снимаем позицию ДО release orphan —
         // иначе currentPosition теряется при releaseOrphanedPlayer.
         savePositionSnapshot()
