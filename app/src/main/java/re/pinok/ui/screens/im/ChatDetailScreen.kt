@@ -3056,11 +3056,16 @@ fun ChatDetailScreen(
         }
         val text = inputText.trim()
         // #TXT-OVERSIZE-DOC (2026-12-15): VK WEB gateway rejects message bodies >~4KB
-        // (HTTP 413 kittenx client_max_body_size). Если текст > 4000 символов и нет
-        // вложений и не редактирование — загружаем как .txt doc и отправляем как
-        // вложение, обходя HTTP 413.
-        val TXT_OVERSIZE_THRESHOLD = 4000
-        if (text.length > TXT_OVERSIZE_THRESHOLD &&
+        // (HTTP 413 kittenx client_max_body_size). Порог — по URL-encoded длине
+        // (не raw char count): Cyrillic char → ~6 bytes URL-encoded, поэтому 4000 chars
+        // кириллицы ≈ 24KB encoded → 413 до fallback. 3000 bytes encoded (~3KB) безопасно
+        // под ~4KB gateway-лимитом (envelope: token vk1.a.* ~200 + peer_id/random_id ~80).
+        // ASCII 3000 bytes ≈ 3000 chars, Cyrillic 3000 bytes ≈ 500 chars — charset-агностик.
+        // Если encoded-текст длиннее порога и нет вложений и не редактирование —
+        // загружаем как .txt doc и отправляем как вложение, обходя HTTP 413.
+        val encodedLen = android.net.Uri.encode(text).length
+        val TXT_OVERSIZE_BYTES = 3000
+        if (encodedLen > TXT_OVERSIZE_BYTES &&
             pendingPhotos.isEmpty() && pendingFiles.isEmpty() &&
             vkAttachments.isEmpty() && editingMsgId == null) {
             if (uploading || sending) return

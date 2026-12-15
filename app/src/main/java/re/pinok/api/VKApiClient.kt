@@ -12484,12 +12484,21 @@ class VKApiClient(
      */
     private fun transcodeHeicToJpegBytes(bytes: ByteArray): ByteArray? {
         return try {
-            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            // #HEIC-OOM-FIX (2026-12-15): inJustDecodeBounds → inSampleSize для больших
+            // HEIC (12MP → ~48MB bitmap → OOM). Цель: max 2048px по длинной стороне.
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sample = 1
+            while (maxDim / sample > 2048) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
             val out = java.io.ByteArrayOutputStream()
             bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
             bmp.recycle()
             out.toByteArray()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // #HEIC-OOM-FIX: catch Throwable (не Exception) — OutOfMemoryError extends Error.
             AppLog.e("VKApiClient", "transcodeHeicToJpegBytes failed (${bytes.size} bytes)", e)
             null
         }
@@ -12749,19 +12758,110 @@ class VKApiClient(
     }
 
     /**
-     * #UPLOAD-STREAM-UNIFY: стриминговый pipeline для фото в комментарий —
-     * UriStreamRequestBody, без cacheDir-копии и readBytes().
-     *
-     * Wall-photo pipeline для фото в комментарии к посту (тот же, что в
-     * File-версии): photos.getWallUploadServer → photosUploadWallPhotoStream
-     * (UriStreamRequestBody, ретраи 3×) → photos.saveWallPhoto →
-     * "photo{ownerId}_{id}".
+     * #COMMENT-PHOTO-V2 (2026-12-15): wall-photo Bytes-pipeline для комментариев.
+     * Параллель [photosUploadWallPhotoBytes] (messages-path), НО upload-сервер —
+     * photos.getWallUploadServer (без peer_id; group_id опциональный). Свежий
+     * upload_url на КАЖДУЮ попытку ретрая (старый stream-path переиспользовал URL
+     * → 2-я/3-я попытки шли на «потраченный» URL → пустой photo). Байты читаются
+     * ОДИН РАЗ в [uploadPhotoForCommentUri], HEIC→JPEG транскод ДО загрузки.
+     * #PHOTO-404-RETRY: 404/410 = протухший URL → свежий URL на следующем attempt.
+     */
+    suspend fun photosUploadWallPhotoBytesForWall(
+        groupId: Long? = null,
+        bytes: ByteArray,
+        onProgress: ((written: Long, total: Long) -> Unit)? = null,
+    ): UploadedPhoto? {
+        if (isOffline()) return null
+        return withContext(Dispatchers.IO) {
+            val mediaType = "image/jpeg".toMediaType()
+            val maxAttempts = 3
+            var lastError = "unknown"
+            for (attempt in 1..maxAttempts) {
+                // #PHOTO-URL-FRESH: свежий upload_url на каждую попытку (wall-server).
+                val uploadUrl = photosGetWallUploadServer(groupId = groupId)
+                if (uploadUrl == null) {
+                    lastError = "no upload_url"
+                    AppLog.w("VKApiClient", "photosUploadWallPhotoBytesForWall: no upload_url (attempt $attempt/$maxAttempts) — will retry")
+                    if (attempt < maxAttempts) kotlinx.coroutines.delay(1000L)
+                    continue
+                }
+                try {
+                    // ByteArray → RequestBody без переоткрытия стрима.
+                    val body = object : okhttp3.RequestBody() {
+                        override fun contentType(): okhttp3.MediaType? = mediaType
+                        override fun contentLength(): Long = bytes.size.toLong()
+                        override fun writeTo(sink: okio.BufferedSink) {
+                            sink.write(bytes)
+                            sink.flush()
+                            onProgress?.invoke(bytes.size.toLong(), bytes.size.toLong())
+                        }
+                    }
+                    val multipart = MultipartBody.Builder()
+                        .setType(MultipartBody.FORM)
+                        .addFormDataPart("photo", "photo.jpg", body)
+                        .build()
+                    val req = Request.Builder().url(uploadUrl).post(multipart).build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            lastError = "HTTP ${resp.code}"
+                            // #PHOTO-404-RETRY: 404/410 = протухший URL — НЕ hard fail,
+                            // свежий URL на следующем attempt. 400/401/403 = реальный client error.
+                            val retryable = resp.code == 404 || resp.code == 410 || resp.code == 408 || resp.code == 429
+                            if (retryable) {
+                                AppLog.w("VKApiClient", "photosUploadWallPhotoBytesForWall HTTP ${resp.code} (attempt $attempt/$maxAttempts) — fresh URL next retry")
+                                return@use
+                            } else {
+                                AppLog.e("VKApiClient", "photosUploadWallPhotoBytesForWall HTTP ${resp.code} — client error, no retry")
+                                return@withContext null
+                            }
+                        }
+                        val bodyStr = resp.body?.string().orEmpty()
+                        val json = JsonParser.parseString(bodyStr).asJsonObject
+                        val server = json.get("server")?.takeIf { !it.isJsonNull }?.asInt ?: -1
+                        val photo = json.get("photo")?.takeIf { !it.isJsonNull }?.asString ?: ""
+                        val hash = json.get("hash")?.takeIf { !it.isJsonNull }?.asString ?: ""
+                        if (photo.isEmpty() || hash.isEmpty()) {
+                            lastError = "empty photo/hash: $bodyStr"
+                            AppLog.w("VKApiClient", "photosUploadWallPhotoBytesForWall: empty photo/hash (attempt $attempt/$maxAttempts) — fresh URL next retry")
+                            return@use
+                        }
+                        if (attempt > 1) {
+                            AppLog.i("VKApiClient", "photosUploadWallPhotoBytesForWall succeeded on attempt $attempt/$maxAttempts")
+                        }
+                        return@withContext UploadedPhoto(server = server, photo = photo, hash = hash)
+                    }
+                } catch (e: java.io.IOException) {
+                    lastError = "IOException: ${e.message}"
+                    AppLog.w("VKApiClient", "photosUploadWallPhotoBytesForWall IOException (attempt $attempt/$maxAttempts): ${e.message} — will retry")
+                } catch (e: Exception) {
+                    lastError = "Exception: ${e.message}"
+                    AppLog.e("VKApiClient", "photosUploadWallPhotoBytesForWall failed (attempt $attempt)", e)
+                }
+                if (attempt < maxAttempts) {
+                    kotlinx.coroutines.delay(if (attempt == 1) 500L else 1000L)
+                }
+            }
+            AppLog.e("VKApiClient", "photosUploadWallPhotoBytesForWall exhausted $maxAttempts retries — $lastError")
+            null
+        }
+    }
+
+    /**
+     * #COMMENT-PHOTO-V2 (2026-12-15): Bytes-pipeline для фото в комментарий.
+     * Мигрирован с stream-path (#UPLOAD-STREAM-UNIFY) на тот же pattern, что
+     * [uploadPhotoForMessageUri]: байты читаются ОДИН РАЗ из Uri, HEIC→JPEG
+     * транскод ДО загрузки, свежий upload_url (photos.getWallUploadServer) на
+     * КАЖДУЮ попытку ретрая через [photosUploadWallPhotoBytesForWall]. Раньше:
+     * один upload_url на все 3 ретрая → 2/3 попытки на «потраченный» URL → пустой
+     * photo, + HEIC не транскодировался → все 6 экранов комментариев fail на
+     * retry 2/3 и HEIC. → photosUploadWallPhotoBytesForWall → photos.saveWallPhoto
+     * → "photo{ownerId}_{id}".
      *
      * @param uri       content:// / file:// URI изображения
-     * @param mimeType  MIME (null → ContentResolver.getType; и там null →
-     *                  image/jpeg внутри photosUploadWallPhotoStream)
+     * @param mimeType  MIME (null → ContentResolver.getType; image/jpeg fallback)
      * @param sizeBytes размер (OpenableColumns.SIZE); <=0 → запрос
-     *                  [queryUriSizeBytes], -1 после него → chunked
+     *                  [queryUriSizeBytes] (в V2 не влияет на transport —
+     *                  ByteArray имеет точный Content-Length).
      * @return "photo{ownerId}_{id}" или null при ошибке
      */
     suspend fun uploadPhotoForCommentUri(
@@ -12770,17 +12870,30 @@ class VKApiClient(
         sizeBytes: Long = -1L,
     ): String? {
         if (isOffline()) return null
-        val uploadUrl = photosGetWallUploadServer(groupId = null) ?: run {
-            AppLog.e("VKApiClient", "uploadPhotoForCommentUri: failed to get wall upload server")
+        // #COMMENT-PHOTO-V2: байты читаются ОДИН РАЗ (stream-path переоткрывал
+        // ContentResolver-стрим на каждый retry → пустой photo на 2/3 попытке).
+        val rawBytes = try {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } catch (e: Exception) {
+            AppLog.e("VKApiClient", "uploadPhotoForCommentUri: cannot read $uri", e)
+            null
+        }
+        if (rawBytes == null || rawBytes.isEmpty()) {
+            AppLog.e("VKApiClient", "uploadPhotoForCommentUri: empty stream for $uri")
             return null
         }
-        val uploaded = photosUploadWallPhotoStream(
-            uploadUrl = uploadUrl,
-            uri = uri,
-            mime = mimeType ?: context.contentResolver.getType(uri),
-            sizeBytes = if (sizeBytes > 0) sizeBytes else queryUriSizeBytes(uri),
-        ) ?: run {
-            AppLog.e("VKApiClient", "uploadPhotoForCommentUri: failed to upload")
+        // #PHOTO-HEIC-TRANSCODE: определение по magic bytes ИЛИ MIME-строке.
+        // VK upload-сервер не декодирует HEIC → пустой photo без транскода.
+        val mimeLower = mimeType?.lowercase() ?: context.contentResolver.getType(uri)?.lowercase()
+        val isHeic = isHeicBytes(rawBytes) || mimeLower == "image/heic" || mimeLower == "image/heif"
+        val uploadBytes = if (isHeic) {
+            AppLog.i("VKApiClient", "uploadPhotoForCommentUri: HEIC detected → transcode to JPEG (raw=${rawBytes.size}B)")
+            transcodeHeicToJpegBytes(rawBytes) ?: rawBytes  // fallback: raw HEIC если декодер упал
+        } else {
+            rawBytes
+        }
+        val uploaded = photosUploadWallPhotoBytesForWall(groupId = null, bytes = uploadBytes, onProgress = null) ?: run {
+            AppLog.e("VKApiClient", "uploadPhotoForCommentUri: failed to upload $uri (heic=$isHeic, bytes=${uploadBytes.size})")
             return null
         }
         val (photoId, photoOwnerId) = photosSaveWallPhoto(
@@ -12793,7 +12906,7 @@ class VKApiClient(
             return null
         }
         val attachment = "photo${photoOwnerId}_${photoId}"
-        AppLog.i("VKApiClient", "uploadPhotoForCommentUri: attachment=$attachment")
+        AppLog.i("VKApiClient", "uploadPhotoForCommentUri: attachment=$attachment (heic=$isHeic, bytes=${uploadBytes.size})")
         return attachment
     }
 

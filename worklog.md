@@ -1,3 +1,19 @@
+## 2026-12-15 — #HEIC-OOM-FIX + #COMMENT-PHOTO-V2 + #TXT-THRESHOLD: аудит фиксы
+
+**#HEIC-OOM-FIX (CRITICAL)**: transcodeHeicToJpegBytes catch(Exception) → catch(Throwable).
+OutOfMemoryError extends Error — не ловился → краш на 12MP HEIC. + inSampleSize
+subsampling (max 2048px) — 48MB bitmap → ~4MB.
+
+**#COMMENT-PHOTO-V2 (HIGH)**: uploadPhotoForCommentUri НЕ мигрировал на #PHOTO-UPLOAD-V2.
+Stale upload_url (reused across retries) + нет HEIC транскода → все 6 экранов
+комментариев fail на retry 2/3 и HEIC. Мигрирован на photosUploadWallPhotoBytesForWall
+(fresh url per retry + HEIC transcode) — параллель photosUploadWallPhotoBytes для
+wall-upload-server (photos.getWallUploadServer, без peer_id).
+
+**#TXT-THRESHOLD (HIGH)**: #TXT-OVERSIZE-DOC порог 4000 chars → Cyrillic URL-encode
+24KB → 413 до fallback. Изменён на URL-encoded byte length > 3000 (точный расчёт
+независимо от charset).
+
 ## 2026-12-15 — #LOCK-RESUME-FIX2: регресс lock-screen pause → unlock resume
 
 **Аудит нашёл**: #LOCK-PAUSE-STOP × #LOCK-RESUME-FIX регресс. Сценарий:
