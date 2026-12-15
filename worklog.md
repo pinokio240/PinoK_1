@@ -1,3 +1,12 @@
+## 2026-12-15 — #SEND-WEB-GW-REMAINING + #GUEST-DRAWER-RTL + #ADMIN-DIALOG-OVERFLOW: MEDIUM
+
+**#SEND-WEB-GW-REMAINING**: sendPostToChat + messagesSendToPeer добавлен
+forceWebGateway=true (были без — inconsistent с #SEND-WEB-GW-ALL).
+**#GUEST-DRAWER-RTL**: GuestDrawer обёрнут в CompositionLocalProvider(Rtl/Ltr)
+по uiDrawerOnRight — теперь настройка работает и в guest-режиме.
+**#ADMIN-DIALOG-OVERFLOW**: AdminCommentsScreen AlertDialog — comment text
+maxLines+Ellipsis + verticalScroll (280dp panel не переполняет диалог).
+
 ## 2026-12-15 — #HEIC-OOM-FIX + #COMMENT-PHOTO-V2 + #TXT-THRESHOLD: аудит фиксы
 
 **#HEIC-OOM-FIX (CRITICAL)**: transcodeHeicToJpegBytes catch(Exception) → catch(Throwable).

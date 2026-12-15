@@ -1800,6 +1800,11 @@ class MainActivity : ComponentActivity() {
                                     // SSO-guard отключены: юзер явно нажал кнопку).
                                     launchAuth(Intent(this@MainActivity, AuthActivity::class.java), reason = "drawer-login")
                                 },
+                                // #GUEST-DRAWER-RTL (2026-12-15): пробрасываем
+                                // uiDrawerOnRight из prefsSnap — настройка «Боковое
+                                // меню справа» работает и в guest-режиме (parity
+                                // с SovaNavHost #DRAWER-RIGHT-SIDE).
+                                drawerOnRight = snap?.uiDrawerOnRight == true,
                             ) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 Surface(modifier = Modifier.fillMaxSize()) {

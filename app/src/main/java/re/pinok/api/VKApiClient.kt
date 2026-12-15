@@ -7874,7 +7874,8 @@ class VKApiClient(
             "random_id" to randomIdCounter.incrementAndGet().toString(),
         )
         if (message.isNotBlank()) args["message"] = message
-        val json = call("messages.send", args) ?: return -1L
+        // #SEND-WEB-GW-REMAINING (2026-12-15): web gateway для всех messages.send.
+        val json = call("messages.send", args, forceWebGateway = true) ?: return -1L
         return try {
             json.getAsJsonObject("response")?.getAsJsonArray("items")
                 ?.firstOrNull()?.asJsonObject?.get("message_id")?.asLong
@@ -18237,7 +18238,8 @@ class VKApiClient(
             "random_id" to randomId.toString(),
             "message" to message,
         )
-        val json = call("messages.send", args) ?: return false
+        // #SEND-WEB-GW-REMAINING (2026-12-15): web gateway для всех messages.send.
+        val json = call("messages.send", args, forceWebGateway = true) ?: return false
         return try {
             val resp = json.get("response")
             resp != null && !resp.isJsonNull

@@ -58,6 +58,9 @@ import kotlinx.coroutines.launch
  *   панель (см. onMenu-параметр OfflineManagerScreen).
  * @param onSettings колбэк пункта «Настройки» — открывает guest-оверлей настроек.
  * @param onLogin колбэк кнопки «Войти в аккаунт» — ЗАПУСКАЕТ AuthActivity.
+ * @param drawerOnRight #GUEST-DRAWER-RTL (2026-12-15): боковое меню справа →
+ *   RTL-якорь ModalNavigationDrawer (sheet на END краю + свайп справа), parity
+ *   с SovaNavHost #DRAWER-RIGHT-SIDE. Re-assert Ltr внутри drawerContent/content.
  * @param content контент под drawer'ом (OfflineManagerScreen + оверлеи).
  */
 @Composable
@@ -65,12 +68,27 @@ fun GuestDrawer(
     drawerState: DrawerState,
     onSettings: () -> Unit,
     onLogin: () -> Unit,
+    drawerOnRight: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    // #GUEST-DRAWER-RTL: боковое меню справа → RTL-якорь ModalNavigationDrawer
+    // (sheet на END краю + свайп справа). Re-assert Ltr внутри drawerContent/
+    // content чтобы русские экраны/текст не зеркалились (mirror SovaNavHost).
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalLayoutDirection provides
+            if (drawerOnRight) androidx.compose.ui.unit.LayoutDirection.Rtl
+            else androidx.compose.ui.unit.LayoutDirection.Ltr,
+    ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
+            // #GUEST-DRAWER-RTL: re-assert Ltr внутри drawerContent —
+            // текст/иконки листа не зеркалятся при RTL-якоре ModalNavigationDrawer.
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalLayoutDirection provides
+                    androidx.compose.ui.unit.LayoutDirection.Ltr,
+            ) {
             ModalDrawerSheet(modifier = Modifier.fillMaxHeight()) {
                 Column(modifier = Modifier.fillMaxHeight()) {
                     // Header: заголовок + кнопка сворачивания — стиль-паритет
@@ -132,8 +150,16 @@ fun GuestDrawer(
                     )
                 }
             }
+            }  // inner CompositionLocalProvider (drawerContent) close — #GUEST-DRAWER-RTL
         },
     ) {
-        content()
+        // #GUEST-DRAWER-RTL: re-assert Ltr для content — экраны не зеркалируются.
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalLayoutDirection provides
+                androidx.compose.ui.unit.LayoutDirection.Ltr,
+        ) {
+            content()
+        }
     }
+    }  // outer CompositionLocalProvider (drawerOnRight Rtl/Ltr) close — #GUEST-DRAWER-RTL
 }

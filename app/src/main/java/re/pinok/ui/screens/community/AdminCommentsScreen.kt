@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import re.pinok.SovaApp
@@ -610,7 +611,11 @@ fun AdminCommentsScreen(
             onDismissRequest = { if (busyCommentId == null) replyEntry = null },
             title = { Text("Ответить на комментарий") },
             text = {
-                Column {
+                // #ADMIN-DIALOG-OVERFLOW (2026-12-15): диалог может переполнить
+                // экран на small-устройствах (280dp EmojiStickerPanel + длинный
+                // комментарий). Column скроллится вертикально, текст ответа
+                // обрезается Ellipsis после 6 строк.
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(
                         reply.authorName,
                         style = MaterialTheme.typography.labelMedium,
@@ -620,6 +625,9 @@ fun AdminCommentsScreen(
                         reply.comment.text,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(bottom = 8.dp),
+                        // #ADMIN-DIALOG-OVERFLOW: длинный комментарий не рвёт диалог.
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     // Поле + кнопка-переключатель пикера эмодзи/стикеров.
                     Row(verticalAlignment = Alignment.CenterVertically) {
