@@ -3055,6 +3055,49 @@ fun ChatDetailScreen(
             return
         }
         val text = inputText.trim()
+        // #TXT-OVERSIZE-DOC (2026-12-15): VK WEB gateway rejects message bodies >~4KB
+        // (HTTP 413 kittenx client_max_body_size). Если текст > 4000 символов и нет
+        // вложений и не редактирование — загружаем как .txt doc и отправляем как
+        // вложение, обходя HTTP 413.
+        val TXT_OVERSIZE_THRESHOLD = 4000
+        if (text.length > TXT_OVERSIZE_THRESHOLD &&
+            pendingPhotos.isEmpty() && pendingFiles.isEmpty() &&
+            vkAttachments.isEmpty() && editingMsgId == null) {
+            if (uploading || sending) return
+            scope.launch {
+                uploading = true
+                sending = true
+                val savedText = text
+                val replyCmid = replyingTo?.conversationMessageId
+                inputText = ""
+                try {
+                    val docAtt = app.apiClient.uploadTextAsDoc(peerId, savedText, fileName = "message.txt")
+                    if (docAtt != null) {
+                        val msgId = app.apiClient.messagesSend(
+                            peerId, message = "", attachment = docAtt, replyCmid = replyCmid)
+                        if (msgId > 0) {
+                            replyingTo = null
+                            AppLog.i("ChatDetailScreen", "#TXT-OVERSIZE-DOC: sent as doc $docAtt (${savedText.length} chars)")
+                        } else {
+                            AppLog.e("ChatDetailScreen", "#TXT-OVERSIZE-DOC: messages.send with doc failed")
+                            inputText = savedText  // restore text on failure
+                            Toast.makeText(ctx, "Не удалось отправить текст как файл", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        AppLog.e("ChatDetailScreen", "#TXT-OVERSIZE-DOC: uploadTextAsDoc failed")
+                        inputText = savedText  // restore text on failure
+                        Toast.makeText(ctx, "Не удалось прикрепить текст как файл", Toast.LENGTH_SHORT).show()
+                    }
+                } catch (e: Exception) {
+                    AppLog.e("ChatDetailScreen", "#TXT-OVERSIZE-DOC exception", e)
+                    inputText = savedText
+                } finally {
+                    uploading = false
+                    sending = false
+                }
+            }
+            return  // skip normal send path
+        }
         // Fix #234 (multi-photo preview): если есть pendingPhotos — отправляем
         // батч фото. Каждое фото: copy URI → temp-file → uploadPhotoForMessage
         // (photos-путь, не docs!) → собираем attachment-строки через запятую.

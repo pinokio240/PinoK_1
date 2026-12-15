@@ -1,3 +1,16 @@
+## 2026-12-15 — #TXT-OVERSIZE-DOC: HTTP 413 при отправке длинного текста
+
+**Симптом**: при отправке длинного текста (445KB логката) как messages.send message=
+через WEB gateway web.api.vk.ru → nginx kittenx возвращает HTTP 413 Request Entity
+Too Large. Нет fallback — сообщение теряется (optimistic rollback).
+
+**Фикс**:
+- VKApiClient.uploadTextAsDoc: текст → ByteArray → RequestBody → MultipartBody →
+  docs.getMessagesUploadServer → multipart POST → docs.save → "doc{owner}_{id}".
+- ChatDetailScreen send flow: при text.length > 4000 и нет вложений и не edit →
+  uploadTextAsDoc → messages.send с attachment=doc и пустым message.
+  Текст > 4000 символов уходит как .txt файл-вложение, обходя HTTP 413.
+
 ## 2026-12-15 — #LOCK-PAUSE-STOP: фикс самовоспроизведения при блокировке (persists)
 
 **Симптом**: пользователь поставил видео на паузу, заблокировал телефон → видео

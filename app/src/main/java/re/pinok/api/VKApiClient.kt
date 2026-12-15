@@ -12325,6 +12325,66 @@ class VKApiClient(
     }
 
     /**
+     * #TXT-OVERSIZE-DOC (2026-12-15): загрузка длинного текста как .txt doc-вложения.
+     * VK WEB gateway (web.api.vk.ru) rejects message bodies >~4KB (HTTP 413 kittenx
+     * client_max_body_size). Этот метод пишет текст в ByteArray, грузит через
+     * docs.getMessagesUploadServer → multipart POST → docs.save, возвращает
+     * "doc{owner}_{id}" или "doc{owner}_{id}_{accessKey}" или null.
+     *
+     * Паттерн как в uploadDocForMessageUri: браузерные заголовки (Origin/Referer/UA)
+     * обязательны для kittenx (Fix #154 — иначе 405), docs.save без tags-параметра.
+     */
+    suspend fun uploadTextAsDoc(peerId: Long, text: String, fileName: String = "message.txt"): String? {
+        if (isOffline()) return null
+        // peerId зарезервирован для API-симметрии; docs.getMessagesUploadServer его не требует.
+        return withContext(Dispatchers.IO) {
+            try {
+                val bytes = text.toByteArray(Charsets.UTF_8)
+                val uploadUrl = docsGetMessagesUploadServer(type = "doc") ?: return@withContext null
+                val mediaType = "text/plain".toMediaType()
+                val body = object : okhttp3.RequestBody() {
+                    override fun contentType(): okhttp3.MediaType? = mediaType
+                    override fun contentLength(): Long = bytes.size.toLong()
+                    override fun writeTo(sink: okio.BufferedSink) { sink.write(bytes); sink.flush() }
+                }
+                val multipart = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("file", fileName, body)
+                    .build()
+                // Fix #154: kittenx требует Origin/Referer/Chrome-UA, иначе HTTP 405.
+                val req = Request.Builder()
+                    .url(uploadUrl)
+                    .header("Origin", VKEndpoints.WEB_ORIGIN)
+                    .header("Referer", VKEndpoints.WEB_REFERER)
+                    .header("User-Agent", VKEndpoints.WEB_BROWSER_UA)
+                    .post(multipart)
+                    .build()
+                val uploadResp = httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        AppLog.e("VKApiClient", "uploadTextAsDoc: upload HTTP ${resp.code}")
+                        return@use null
+                    }
+                    resp.body?.string().orEmpty()
+                }
+                if (uploadResp == null) return@withContext null
+                val json = JsonParser.parseString(uploadResp).asJsonObject
+                val file = json.get("file")?.takeIf { !it.isJsonNull }?.asString ?: ""
+                if (file.isEmpty()) {
+                    AppLog.e("VKApiClient", "uploadTextAsDoc: empty file field in upload response")
+                    return@withContext null
+                }
+                val saved = docsSave(file = file, title = fileName)
+                val (ownerId, docId, accessKey) = saved ?: return@withContext null
+                if (accessKey.isNotBlank()) "doc${ownerId}_${docId}_$accessKey"
+                else "doc${ownerId}_${docId}"
+            } catch (e: Exception) {
+                AppLog.e("VKApiClient", "uploadTextAsDoc failed", e)
+                null
+            }
+        }
+    }
+
+    /**
      * #UPLOAD-STREAM: multipart загрузка фото СТРИМИНГОМ из Uri
      * (UriStreamRequestBody вместо readBytes() в память). Ретраи 3× с backoff
      * 500/1000ms — как в photosUploadWallPhoto(file).
