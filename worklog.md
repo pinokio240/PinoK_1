@@ -1,3 +1,14 @@
+## 2026-12-15 — #LOCK-RESUME-FIX2: регресс lock-screen pause → unlock resume
+
+**Аудит нашёл**: #LOCK-PAUSE-STOP × #LOCK-RESUME-FIX регресс. Сценарий:
+play → lock (ON_STOP captures wasPlayingBeforeStop=true) → user PAUSES from
+lock-screen (player.playWhenReady=false, но wasPlayingBeforeStop НЕ обновляется)
+→ unlock (ON_START: autoplayEnabled && wasPlayingBeforeStop=true → resume).
+
+**Фикс**: ON_START читает АКТУАЛЬНОЕ playWhenReady из живого плеера
+(playerRef === exoPlayer → exoPlayer.playWhenReady), не stale flag. Если плеер
+пересоздан (playerRef !== exoPlayer) → fallback на wasPlayingBeforeStop.
+
 ## 2026-12-15 — #POS-SAVE-SERVICE + #POS-SAVE-PIP + #POS-SYNC-BUS: аудит позиции
 
 **Аудит**: положение видео при возврате из фона — PARTIAL. Happy path работает

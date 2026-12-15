@@ -2352,7 +2352,19 @@ fun VideoPlayerScreen(
                         // до блокировки (wasPlayingBeforeStop). Раньше gated по autoplayEnabled —
                         // настройке автозапуска при открытии, не пауз-памяти → самовоспроизведение
                         // после разблокировки хотя пользователь ставил паузу.
-                        if (autoplayEnabled && wasPlayingBeforeStop) {
+                        // #LOCK-RESUME-FIX2 (2026-12-15): читаем АКТУАЛЬНОЕ playWhenReady из живого
+                        // плеера, не stale wasPlayingBeforeStop. Сценарий: play → lock (ON_STOP captures
+                        // wasPlayingBeforeStop=true, service starts, video plays in bg) → user PAUSES
+                        // from lock-screen (player.playWhenReady=false) → unlock (ON_START). Раньше
+                        // wasPlayingBeforeStop=true → resume несмотря на паузу. Теперь: если плеер жив
+                        // (playerRef === exoPlayer) → читаем его playWhenReady; если новый плеер →
+                        // wasPlayingBeforeStop (как было).
+                        val livePlayWhenReady = if (VideoPlaybackBus.playerRef === exoPlayer) {
+                            exoPlayer.playWhenReady
+                        } else {
+                            wasPlayingBeforeStop
+                        }
+                        if (autoplayEnabled && livePlayWhenReady) {
                             exoPlayer.playWhenReady = true
                         }
                         // W30-STABILITY: восстановление после STOP — reapplied
