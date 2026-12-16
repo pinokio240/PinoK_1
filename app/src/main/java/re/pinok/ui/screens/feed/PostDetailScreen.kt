@@ -1099,7 +1099,7 @@ fun PostDetailScreen(
                     return
                 }
                 val replyToCommentId = replyingToComment?.id
-                val p = post ?: return
+                val p = post // #WARN-ELVIS-POST 2026-12-16 убран избыточный elvis (post smart-cast non-null после `if (post == null) return` @666)
                 val serverCommentId = app.apiClient.wallCreateComment(
                     ownerId = p.ownerId,
                     postId = p.id,

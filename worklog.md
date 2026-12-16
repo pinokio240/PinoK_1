@@ -1,3 +1,15 @@
+## 2026-12-16 — #WARN-FIX: избыточные safe-call/elvis warnings (MainActivity, PostDetailScreen)
+
+- **#WARN-FIX MainActivity.kt:1807**: убран избыточный safe-call `snap?.uiDrawerOnRight` →
+  `snap.uiDrawerOnRight` (warning: Unnecessary safe call on non-null receiver 'SovaPrefs.Snapshot').
+  `snap` smart-cast non-null внутри блока `if (snap != null) { ... }` (@1028) — `?.` избыточен.
+- **#WARN-FIX PostDetailScreen.kt:1102**: убран избыточный elvis `post ?: return` →
+  `post` (warning: Elvis operator always returns left operand of non-null 'Post').
+  `post` smart-cast non-null после `if (post == null) { ... return }` (@666) — правый операнд
+  (`return`) мёртвый код.
+- VideoPlaybackService.kt:67: проверено — константа PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED
+  уже удалена (commit bd7708a), в коде отсутствует (осталась только в русском комментарии-памятке @58).
+
 ## 2026-12-15 — #COMPILE-FIX: PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED
 
 **VideoPlaybackService.kt:67**: PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED не существует

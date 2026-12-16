@@ -1804,7 +1804,7 @@ class MainActivity : ComponentActivity() {
                                 // uiDrawerOnRight из prefsSnap — настройка «Боковое
                                 // меню справа» работает и в guest-режиме (parity
                                 // с SovaNavHost #DRAWER-RIGHT-SIDE).
-                                drawerOnRight = snap?.uiDrawerOnRight == true,
+                                drawerOnRight = snap.uiDrawerOnRight == true, // #WARN-SAFE-CALL 2026-12-16 убран избыточный safe-call (snap smart-cast non-null внутри if (snap != null))
                             ) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 Surface(modifier = Modifier.fillMaxSize()) {
