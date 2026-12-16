@@ -65,13 +65,19 @@ object StickerAnimationCache {
     fun populate(packs: List<re.pinok.data.model.StickerPack>) {
         for (pack in packs) {
             for (sticker in pack.stickers ?: emptyList()) {
-                val animUrl = sticker.animationUrl ?: continue
-                // #STICKER-LOTTIE-AUDIT: Lottie (.json/.tgs) больше НЕ пропускаем —
-                // теперь AnimatedStickerView рендерит их через lottie-compose. Кешируем
-                // URL для fallback'а (enrichedAnimUrl = sticker.animationUrl ?:
-                // StickerAnimationCache.get(stickerId)) — TGS-стикеры в сообщениях
-                // (где VK не отдаёт animation_url) получают Lottie-URL из кеша паков.
-                cache[sticker.stickerId] = animUrl
+                // #ANIM-STICKER: prefer Lottie URL from animations[] (VK кладёт
+                // Lottie-URL туда, animation_url при этом null/GIF/WebP). Fallback
+                // на animation_url (GIF/WebP) — Coil проиграет, AnimatedStickerView
+                // не нужен. Lottie (.tgs/.json) тоже кешируем — AnimatedStickerView
+                // рендерит его через lottie-compose.
+                val lottieUrl = sticker.lottieAnimationUrl
+                val animUrl = sticker.animationUrl
+                val cached = when {
+                    lottieUrl != null -> lottieUrl
+                    animUrl != null -> animUrl
+                    else -> continue
+                }
+                cache[sticker.stickerId] = cached
             }
         }
     }
@@ -302,10 +308,12 @@ internal fun EmojiStickerPanel(
                                         // Smart-cast fix: sticker.animationUrl — public property из
                                         // :core/data, захватываем в локальный val (иначе компилятор
                                         // не смарт-кастит к non-null для url = sticker.animationUrl).
-                                        val sAnimUrl = sticker.animationUrl
-                                        if (sticker.isLottie && sAnimUrl != null) {
+                                        // #ANIM-STICKER: prefer lottieAnimationUrl (из animations[])
+                                        // — VK кладёт Lottie-URL туда, animation_url при этом null.
+                                        val sLottieUrl = sticker.lottieAnimationUrl ?: sticker.animationUrl
+                                        if (sticker.isLottie && sLottieUrl != null) {
                                             re.pinok.ui.components.AnimatedStickerView(
-                                                url = sAnimUrl,
+                                                url = sLottieUrl,
                                                 sizeDp = 56,
                                                 modifier = Modifier.graphicsLayer(alpha = dimAlpha),
                                             )

@@ -146,15 +146,7 @@ fun CommentAttachmentsView(
                     // NULL-ЯВНО: Gson-цепочка.
                     val sticker = att.sticker
                     if (sticker != null && sticker.stickerId > 0) {
-                        // renderUrl (Fix #229) если images[] пришли; иначе CDN-паттерн VK web.
-                        // NULL-ЯВНО: renderUrl опционален по определению модели.
-                        val url = sticker.renderUrl ?: stickerCdnUrl(sticker.stickerId)
-                        AsyncImage(
-                            model = url,
-                            contentDescription = "Стикер",
-                            modifier = Modifier.size(128.dp),
-                            contentScale = ContentScale.Fit,
-                        )
+                        CommentStickerView(sticker = sticker, sizeDp = 128)
                     }
                 }
                 else -> { /* poll / graffiti / gift / wall — см. KDoc выше */ }
@@ -170,6 +162,82 @@ fun CommentAttachmentsView(
  */
 internal fun stickerCdnUrl(stickerId: Int, size: Int = 256): String =
     re.pinok.auth.exchange.AuthDomainsConfig.vkBaseUrl() + "/sticker/1-" + stickerId + "-" + size
+
+/**
+ * #ANIM-STICKER: ОБЩИЙ рендер стикера для комментариев и chat-reply-превью.
+ *
+ * До фикса CommentAttachmentsView рендерил стикер ТОЛЬКО через AsyncImage (Coil)
+ * с renderUrl/CDN-URL → анимированные стикеры (Lottie .tgs/.json) показывались
+ * статичным PNG или вообще пустотой (Coil не декодирует Lottie). То же в
+ * ForwardedMessageBlock (chat replies).
+ *
+ * Теперь одна точка правды для всех comment/reply-поверхностей (wall, video,
+ * photo, board, chat fwd). Логика:
+ *  1. Сначала ищем Lottie-URL: sticker.lottieAnimationUrl (из animations[]) ИЛИ
+ *     sticker.animationUrl если URL заканчивается на .tgs/.json.
+ *  2. Иначе ищем animation_url (GIF/WebP) — Coil проиграет анимацию.
+ *  3. Иначе fallback на StickerAnimationCache.get(stickerId) — глобальный кеш
+ *     (заполняется при открытии стикер-панели на любом экране комментариев).
+ *     Кеш хранит Lottie-URL для анимированных паков, VK НЕ возвращает animations[]
+ *     в wall/video/photo.getComments.
+ *  4. Если кеш дал Lottie-URL → AnimatedStickerView (lottie-compose).
+ *  5. Иначе AsyncImage с найденным URL (GIF/WebP/static) ИЛИ renderUrl/CDN-URL.
+ *
+ * @param sticker стикер-вложение (StickerAttachment)
+ * @param sizeDp  сторона в dp (128 — комменты, 96 — chat fwd preview)
+ * @param modifier Modifier (по умолчанию пустой; размер применяется через sizeDp)
+ */
+@Composable
+internal fun CommentStickerView(
+    sticker: re.pinok.data.model.StickerAttachment,
+    sizeDp: Int = 128,
+    modifier: Modifier = Modifier,
+) {
+    // 1) Lottie из animations[] или animation_url (.tgs/.json).
+    val directLottie = sticker.lottieAnimationUrl
+        ?: sticker.animationUrl?.takeIf { isLottieUrl(it) }
+    // 2) GIF/WebP из animation_url.
+    val directAnim = sticker.animationUrl?.takeIf { !isLottieUrl(it) }
+    // 3) Cache fallback — VK НЕ отдаёт animations[] в wall/video/photo.getComments,
+    //    кеш заполняется из стикер-паков при открытии пикера.
+    val cachedUrl = StickerAnimationCache.get(sticker.stickerId)
+    val cachedLottie = cachedUrl?.takeIf { isLottieUrl(it) }
+    val cachedAnim = cachedUrl?.takeIf { !isLottieUrl(it) }
+
+    val lottieUrl = directLottie ?: cachedLottie
+    val animUrl = directAnim ?: cachedAnim
+    // 4) static fallback: renderUrl (images[]/animation_url) или CDN-паттерн VK web.
+    val staticUrl = sticker.renderUrl ?: stickerCdnUrl(sticker.stickerId)
+
+    if (lottieUrl != null) {
+        // Lottie-стикер (.tgs/.json) — рендер через lottie-compose (gunzip +
+        // LottieComposition + LottieAnimation loop). composition кешируется по URL.
+        AnimatedStickerView(
+            url = lottieUrl,
+            sizeDp = sizeDp,
+            modifier = modifier,
+        )
+    } else {
+        AsyncImage(
+            model = animUrl ?: staticUrl,
+            contentDescription = "Стикер",
+            modifier = modifier.size(sizeDp.dp),
+            contentScale = ContentScale.Fit,
+        )
+    }
+}
+
+/**
+ * #ANIM-STICKER: проверка URL на Lottie-формат (.tgs или .json — gzipped/raw
+ * Lottie JSON). Coil НЕ декодирует Lottie → такие URL рендерятся через
+ * AnimatedStickerView, а не AsyncImage. Extension-less URL (типично для VK
+ * CDN без явного расширения) НЕ считается Lottie → идёт к Coil (магические
+ * байты определят формат).
+ */
+internal fun isLottieUrl(url: String): Boolean {
+    val l = url.substringBefore('?').substringAfterLast('/').lowercase()
+    return l.endsWith(".tgs") || l.endsWith(".json")
+}
 
 /** Формат длительности секунды → «m:ss» (аудио/видео/голосовые в комментариях). */
 internal fun formatCommentDuration(totalSec: Int): String = totalSec.coerceAtLeast(0).toDurationString()

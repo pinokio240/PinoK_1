@@ -1,3 +1,77 @@
+## 2026-12-16 — #ANIM-STICKER: анимированные стикеры в комментариях/ответах
+
+**Симптом пользователя**: «Анимированные стикеры не отображаются в ответах к постам и комментариях».
+
+**Корень проблемы (две части)**:
+1. **Парсинг**: `StickerAttachment` / `StickerItem` парсили только `animation_url`
+   (GIF/WebP), но НЕ массив `animations[]` VK API — именно туда VK кладёт Lottie-URL
+   (.tgs/.json) для анимированных паков. `animation_url` для Lottie-паков = null →
+   стикер рендерился статичным PNG или пустотой.
+2. **Рендер**: `CommentAttachmentsView` (общий для wall/video/photo/board комментариев)
+   и `ForwardedMessageBlock` (chat replies / пересланные сообщения) рендерили стикер
+   ТОЛЬКО через `AsyncImage(renderUrl ?: CDN-URL)`. Lottie (.tgs/.json) Coil НЕ
+   декодирует → анимация не проигрывалась. `StickerAnimationCache` (заполняется при
+   открытии стикер-панели) НЕ консультировался в комментариях вообще.
+
+- **#ANIM-STICKER core/data Models.kt**: `StickerAttachment` и `StickerItem` —
+  добавлены поля `animations: List<StickerAnimation>?` (`@SerializedName("animations")`)
+  и `placeholderImage: String?` (`@SerializedName("placeholder_image")`). Новый
+  data class `StickerAnimation(type: String, url: String, width: Int = 0, height: Int = 0)`
+  (VK API: type=lottie/light_lottie/video). Поля nullable/default → статичные
+  стикеры парсятся как раньше. Новые getters `lottieAnimationUrl` (первый lottie/
+  light_lottie URL из animations[]) и `videoAnimationUrl` (mp4). `isLottie` теперь
+  проверяет ОБА источника: animations[] И animation_url (.tgs/.json).
+- **#ANIM-STICKER VKApiClient.parseAttachments** (sticker case): парсим `animations[]`
+  и `placeholder_image` из VK-ответа в `StickerAttachment` (входящие стикеры в
+  messages.getHistory и др.).
+- **#ANIM-STICKER VKApiClient.storeGetStickerPacks**: парсим `animations[]` для
+  каждого `StickerItem` в стикер-паке — кеш `StickerAnimationCache` теперь получает
+  Lottie-URL напрямую из каталога VK.
+- **#ANIM-STICKER StickerAnimationCache.populate** (EmojiStickerPanel.kt): кеш
+  теперь prefer'ит `sticker.lottieAnimationUrl` (из animations[]) → fallback на
+  `animationUrl`. Раньше кешировался только `animationUrl`, для Lottie-паков он
+  null → кеш пуст → стикеры в комментариях без анимации.
+- **#ANIM-STICKER CommentAttachmentsView** (новая `CommentStickerView`):
+  ОБЩИЙ composable для рендера стикеров в комментариях и chat-replies. Логика:
+  (1) ищем Lottie-URL (`sticker.lottieAnimationUrl` или `animation_url` если
+  .tgs/.json);
+  (2) ищем GIF/WebP (`animation_url`);
+  (3) fallback на `StickerAnimationCache.get(stickerId)` (enrich — VK НЕ отдаёт
+  animations[] в wall/video/photo.getComments);
+  (4) если найден Lottie-URL → `AnimatedStickerView` (lottie-compose);
+  (5) иначе `AsyncImage` с найденным URL или `renderUrl`/CDN-URL (static fallback).
+  Заменены инлайн-`AsyncImage` в `CommentAttachmentsView.sticker` case и в
+  `ChatDetailScreen.ForwardedMessageBlock` (chat replies).
+- **#ANIM-STICKER ChatDetailScreen main bubble**: `enrichedAnimUrl` теперь
+  `sticker.animationUrl ?: sticker.lottieAnimationUrl ?: cache.get(id)` —
+  если VK вернул `animations[]` напрямую в сообщении (без кеша пикера), Lottie
+  всё равно подхватится.
+- **#ANIM-STICKER EmojiStickerPanel пикер**: prefer `sticker.lottieAnimationUrl`
+  для `AnimatedStickerView` (раньше только `animationUrl` → Lottie-паки без
+  `animation_url` рендерились статично в самом пикере тоже).
+- lottie-compose 6.4.0 — УЖЕ в зависимостях (`gradle/libs.versions.toml` +
+  `app/build.gradle.kts`), добавлять не пришлось. Coil-gif / Coil-svg / Coil-network
+  тоже уже подключены.
+
+**Comment-поверхности покрыты через один общий `CommentStickerView`** (всё через
+`CommentItem` → `CommentAttachmentsView`):
+- wall.getComments (PostDetailScreen + CommentsBottomSheet в FeedScreen);
+- video.getComments (VideoPlayerScreen → общий `CommentItem`);
+- photos.createComment/getComments (PhotosScreen → `CommentItem`);
+- board.getComments (BoardTopicScreen → `CommentAttachmentsView`);
+- clips comments (ClipInteractionsSheet → `CommentItem`);
+- admin comments (AdminCommentsScreen → `CommentItem`);
+- chat replies: `ForwardedMessageBlock` (пересланные сообщения) — был отдельным
+  инлайн-рендером, теперь тоже через `CommentStickerView`.
+
+**Static checks**: `scripts/check-nested-comments.py` — CLEAN (250 файлов).
+Brace/paren баланс: все 5 модифицированных файлов — delta `{`/`}` = 0, `(`/`)` = 0
+(после strip комментариев и строк; pre-existing -1 brace delta в VKApiClient
+не тронут). Секретов не добавлено (`check-secrets.py` 2 hit'а в worklog.md —
+pre-existing, не мои).
+
+
+
 ## 2026-12-16 — #WARN-FIX: избыточные safe-call/elvis warnings (MainActivity, PostDetailScreen)
 
 - **#WARN-FIX MainActivity.kt:1807**: убран избыточный safe-call `snap?.uiDrawerOnRight` →

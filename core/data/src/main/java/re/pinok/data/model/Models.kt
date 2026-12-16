@@ -1631,6 +1631,13 @@ data class StickerAttachment(
     @SerializedName("images_with_background") val imagesWithBackground: List<StickerImage>? = null,
     /** Fix #229: URL анимированной версии (animated WebP / GIF). null для статичных. */
     @SerializedName("animation_url") val animationUrl: String? = null,
+    /** #ANIM-STICKER: массив анимаций стикера (VK API: lottie/light_lottie/video).
+     *  VK отдаёт его для анимированных паков вместо/вместе с animation_url.
+     *  Lottie-вариант (.tgs/.json) рендерится через AnimatedStickerView; Coil его
+     *  не декодирует. video-вариант (mp4) пока fallback на static. */
+    @SerializedName("animations") val animations: List<StickerAnimation>? = null,
+    /** #ANIM-STICKER: URL плейсхолдера (статичный PNG) — пока грузится Lottie. */
+    @SerializedName("placeholder_image") val placeholderImage: String? = null,
 ) {
     /** URL стикера 256px (предпочтительный размер для чата). */
     val displayUrl: String? get() = imagesWithBackground
@@ -1645,14 +1652,27 @@ data class StickerAttachment(
      *  определяют формат по magic bytes. */
     val animatedDisplayUrl: String? get() = animationUrl
 
-    /** #STICKER-LOTTIE: true если animation_url — Lottie (.json/.tgs).
-     *  Рендерится через lottie-compose (AnimatedStickerView), НЕ Coil — Coil не
-     *  умеет декодировать Lottie. URL достаётся из animatedDisplayUrl (или напрямую
-     *  из animationUrl). */
-    val isLottie: Boolean get() = animationUrl?.let { u ->
+    /** #ANIM-STICKER: первый URL Lottie-анимации из animations[] (type=lottie или
+     *  light_lottie). null если массива нет или в нём нет Lottie-варианта.
+     *  Это ИСТОЧНИК анимации для анимированных паков (VK кладёт Lottie сюда,
+     *  animation_url при этом = null или GIF/WebP). */
+    val lottieAnimationUrl: String? get() = animations
+        ?.firstOrNull { it.type == "lottie" || it.type == "light_lottie" }
+        ?.url
+
+    /** #ANIM-STICKER: первый URL video-анимации (mp4). null если нет. */
+    val videoAnimationUrl: String? get() = animations
+        ?.firstOrNull { it.type == "video" }
+        ?.url
+
+    /** #STICKER-LOTTIE: true если есть Lottie-вариант анимации.
+     *  Проверяет ОБА источника: animations[] (type=lottie/light_lottie) И
+     *  animation_url (если URL заканчивается на .tgs/.json — старый формат).
+     *  Рендерится через lottie-compose (AnimatedStickerView), НЕ Coil. */
+    val isLottie: Boolean get() = lottieAnimationUrl != null || (animationUrl?.let { u ->
         val l = u.substringBefore('?').substringAfterLast('/').lowercase()
         l.endsWith(".tgs") || l.endsWith(".json")
-    } ?: false
+    } ?: false)
 
     /** Fix #229: лучший URL для рендера — анимированный если есть, иначе статичный. */
     val renderUrl: String? get() = animatedDisplayUrl ?: displayUrl
@@ -1662,6 +1682,22 @@ data class StickerImage(
     @SerializedName("url")    val url: String,
     @SerializedName("width")  val width: Int,
     @SerializedName("height") val height: Int,
+)
+
+/**
+ * #ANIM-STICKER: одна анимация стикера из массива animations[] VK API.
+ * VK возвращает для анимированных стикеров массив вида:
+ *   [{"type":"lottie","url":"...tgs","width":256,"height":256},
+ *    {"type":"light_lottie","url":"...tgs","width":256,"height":256},
+ *    {"type":"video","url":"...mp4","width":256,"height":256}]
+ * type=lottie/light_lottie → рендер через AnimatedStickerView (lottie-compose);
+ * type=video → mp4 (пока fallback на static image).
+ */
+data class StickerAnimation(
+    @SerializedName("type")   val type: String,
+    @SerializedName("url")    val url: String,
+    @SerializedName("width")  val width: Int = 0,
+    @SerializedName("height") val height: Int = 0,
 )
 
 data class StickerPack(
@@ -1687,6 +1723,11 @@ data class StickerItem(
     /** Fix #229: URL анимированной версии стикера (animated WebP / GIF, реже Lottie JSON).
      *  null для статичных стикеров. VK отдаёт это поле только у анимированных паков. */
     @SerializedName("animation_url") val animationUrl: String? = null,
+    /** #ANIM-STICKER: массив анимаций стикера (lottie/light_lottie/video).
+     *  VK отдаёт его для анимированных паков ВМЕСТО animation_url — Lottie-URL
+     *  лежит здесь. StickerAnimationCache.populate кеширует его для enrich'а
+     *  стикеров в сообщениях/комментариях, где VK НЕ возвращает animations[]. */
+    @SerializedName("animations") val animations: List<StickerAnimation>? = null,
 ) {
     val displayUrl: String? get() = imagesWithBackground
         ?.firstOrNull { it.width >= 128 }?.url
@@ -1709,18 +1750,26 @@ data class StickerItem(
      *  определяют формат по magic bytes. */
     val animatedDisplayUrl: String? get() = animationUrl
 
+    /** #ANIM-STICKER: первый URL Lottie-анимации из animations[] (type=lottie или
+     *  light_lottie). null если массива нет или в нём нет Lottie-варианта. */
+    val lottieAnimationUrl: String? get() = animations
+        ?.firstOrNull { it.type == "lottie" || it.type == "light_lottie" }
+        ?.url
+
     /** #STICKER-LOTTIE: true если animation_url — Lottie (.json/.tgs).
      *  Рендерится через lottie-compose (AnimatedStickerView), НЕ Coil. */
-    val isLottie: Boolean get() = animationUrl?.let { u ->
+    val isLottie: Boolean get() = lottieAnimationUrl != null || (animationUrl?.let { u ->
         val l = u.substringBefore('?').substringAfterLast('/').lowercase()
         l.endsWith(".tgs") || l.endsWith(".json")
-    } ?: false
+    } ?: false)
 
     /** Fix #229: признак анимированного стикера (для бейджа ▶ в пикере).
      *  #STICKER-LOTTIE: включает Lottie-анимации — ранее .tgs/.json
      *  исключались (isAnimated = animatedDisplayUrl != null было false),
-     *  теперь animatedDisplayUrl не skip'ит Lottie → бейдж ▶ виден и для TGS. */
-    val isAnimated: Boolean get() = animatedDisplayUrl != null
+     *  теперь animatedDisplayUrl не skip'ит Lottie → бейдж ▶ виден и для TGS.
+     *  #ANIM-STICKER: также учитываем animations[] (VK отдаёт Lottie URL здесь,
+     *  animation_url при этом null) — иначе анимированные паки без бейджа. */
+    val isAnimated: Boolean get() = animatedDisplayUrl != null || animations?.isNotEmpty() == true
 }
 
 /**

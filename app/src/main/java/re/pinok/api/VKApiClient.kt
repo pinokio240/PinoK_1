@@ -13442,6 +13442,23 @@ class VKApiClient(
                             },
                             // Fix #229: анимированные стикеры (animated WebP / GIF / Lottie JSON).
                             animationUrl = so.get("animation_url")?.takeIf { !it.isJsonNull }?.asString,
+                            // #ANIM-STICKER: парсим animations[] (lottie/light_lottie/video).
+                            // VK отдаёт Lottie-URL здесь, не в animation_url — для
+                            // анимированных паков StickerAnimationCache.populate кеширует
+                            // URL, чтобы стикеры в сообщениях/комментариях (где VK НЕ
+                            // возвращает animations[]) могли получить Lottie-URL из кеша.
+                            animations = so.getAsJsonArray("animations")?.mapNotNull { anim ->
+                                if (!anim.isJsonObject) null else {
+                                    val ao = anim.asJsonObject
+                                    val aUrl = safeString(ao.get("url")) ?: return@mapNotNull null
+                                    re.pinok.data.model.StickerAnimation(
+                                        type = safeString(ao.get("type")) ?: "lottie",
+                                        url = aUrl,
+                                        width = safeInt(ao.get("width")),
+                                        height = safeInt(ao.get("height")),
+                                    )
+                                }
+                            },
                         )
                     },
                     purchased = purchased,
@@ -14663,6 +14680,24 @@ class VKApiClient(
                                 },
                                 // Fix #229: анимированные стикеры во входящих сообщениях.
                                 animationUrl = safeString(s.get("animation_url")),
+                                // #ANIM-STICKER: парсим animations[] (lottie/light_lottie/video) —
+                                // VK отдаёт Lottie-URL здесь, а не в animation_url. Без этого
+                                // анимированные стикеры в комментариях/сообщениях рендерятся
+                                // статично (AnimatedStickerView не получает URL).
+                                animations = s.getAsJsonArray("animations")?.mapNotNull { anim ->
+                                    if (!anim.isJsonObject) null else {
+                                        val ao = anim.asJsonObject
+                                        val aUrl = safeString(ao.get("url")) ?: return@mapNotNull null
+                                        re.pinok.data.model.StickerAnimation(
+                                            type = safeString(ao.get("type")) ?: "lottie",
+                                            url = aUrl,
+                                            width = safeInt(ao.get("width")),
+                                            height = safeInt(ao.get("height")),
+                                        )
+                                    }
+                                },
+                                // #ANIM-STICKER: placeholder_image — статичный PNG, пока Lottie грузится.
+                                placeholderImage = safeString(s.get("placeholder_image")),
                             ),
                         )
                     }

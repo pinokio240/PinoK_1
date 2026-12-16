@@ -7390,7 +7390,12 @@ private fun MessageBubble(
                     // enrichedAnimUrl != null. Логику вычисления playable URL вынесли
                     // в let-цепочку: resolvedAnimUrl != null означает, что URL есть и
                     // это НЕ Lottie (.json/.tgs), который Coil не проиграет.
+                    // #ANIM-STICKER: также учитываем sticker.lottieAnimationUrl
+                    // (из animations[] VK API) — VK отдаёт Lottie-URL в массиве
+                    // animations, а не в animation_url. Без этого стикеры с прямой
+                    // animations[] в сообщении (без кеша пикера) рендерятся статично.
                     val enrichedAnimUrl = sticker.animationUrl
+                        ?: sticker.lottieAnimationUrl
                         ?: StickerAnimationCache.get(sticker.stickerId)
                     // #STICKER-LOTTIE: TGS/.json теперь рендерятся через lottie-compose
                     // (AnimatedStickerView) — Coil Lottie не декодирует. GIF/animated-WebP
@@ -10405,15 +10410,18 @@ private fun ForwardedMessageBlock(
             Spacer(Modifier.height(6.dp))
 
             // 1) Стикер — рендерим картинкой (поверх всего, как в основном bubble).
+            // #ANIM-STICKER: используем общий CommentStickerView (Lottie через
+            // AnimatedStickerView + fallback на static/CDN). Раньше был только
+            // AsyncImage(renderUrl) → анимированные стикеры в пересланных сообщениях
+            // (chat replies) показывались статичными или пустыми (Coil не декодирует
+            // Lottie .tgs/.json).
             val stickerAtt = attachments.firstOrNull { it.type == "sticker" && it.sticker != null }
             if (stickerAtt != null) {
                 val sticker = stickerAtt.sticker
-                val sUrl = sticker?.renderUrl
-                if (sUrl != null) {
-                    AsyncImage(
-                        model = sUrl,
-                        contentDescription = "Стикер",
-                        modifier = Modifier.size(96.dp),
+                if (sticker != null && sticker.stickerId > 0) {
+                    re.pinok.ui.components.CommentStickerView(
+                        sticker = sticker,
+                        sizeDp = 96,
                     )
                 }
             }
