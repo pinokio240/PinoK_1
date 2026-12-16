@@ -1056,6 +1056,131 @@ class ExchangeAuthRepository(
     }
 
     // =====================================================================
+    // #FORCE-REFRESH-KEYS (2026-12-16): кнопка в Настройки → Разработка —
+    // принудительное обновление всех обновляемых ключей БЕЗ logout.
+    // =====================================================================
+
+    /**
+     * #FORCE-REFRESH-KEYS (2026-12-16): принудительное обновление ключей
+     * доступа без выхода из аккаунта. Вызывается из кнопки «Обновление ключей
+     * авторизации принудительно (в ручную)» в Настройки → Разработка.
+     *
+     * ## Что делает
+     *   1. validate: лёгкий VK API вызов [api.getExchangeTokenDetailed]
+     *      (execute → auth.getExchangeToken) проверяет, что текущий токен
+     *      работает. Success → tokenValid=true.
+     *   2. silent refresh: [ensureFreshToken]`(force=true)` bypasses
+     *      hasValidAccessToken() short-circuit и запускает реальный refresh:
+     *        - Path 1.5: HTTP `login.vk.ru/?act=web_token` по живым cookies из
+     *          CookieManager → свежий web_token (~0.5–1с);
+     *        - WEB-MECHANISM: скрытый offscreen WebView m.vk.ru → VK ID SDK
+     *          silent обмен cookies → web_token (~25–60с fallback).
+     *   3. Сравнивает токен ДО и ПОСЛЕ: если изменился → tokenRefreshed=true.
+     *
+     * ## Что НЕ делает (намеренно, чтобы не сломать auth)
+     *   - НЕ зовёт [signOut] / [storage.clear] / [storage.clearAccessToken]:
+     *     токен физически остаётся в prefs даже при неудаче
+     *     (§50 #TOKEN-LIFECYCLE-FIX — clearAccessToken только ставит флаг
+     *     invalidated=true, физически access_token не удаляет).
+     *   - НЕ чистит CookieManager (cookies = единственный источник
+     *     web-сессии по #SESSION-WEB-MECHANISM; чистка = logout).
+     *   - НЕ регенерирует device_id (VK привязывает его к сессии для
+     *     anti-fraud; новый UUID может потребовать повторного подтверждения
+     *     входа → риск сломать auth).
+     *   - НЕ сбрасывает web-gateway session cache: отдельного кеша нет,
+     *     [VkCookieJar] читает живой CookieManager напрямую.
+     *
+     * ## Гарантии безопасности
+     *   - Idempotent — повторный вызов безопасен (внутри refreshMutex).
+     *   - Все подшаги в try/catch — ошибка одного не валит остальные.
+     *   - Финальное состояние: access_token в storage НЕ null/пустой
+     *     (либо обновлённый, либо оригинальный — никогда null).
+     *
+     * @return [ForceRefreshResult] с описанием результата для Toast/UI.
+     */
+    suspend fun forceRefreshAuthKeys(): ForceRefreshResult = withContext(Dispatchers.IO) {
+        AppLog.i(TAG, "═══ #FORCE-REFRESH-KEYS: принудительное обновление ключей (БЕЗ logout) ═══")
+        val originalToken = storage.accessToken()
+        if (originalToken.isNullOrBlank()) {
+            AppLog.w(TAG, "#FORCE-REFRESH-KEYS: нет access_token в storage — refresh невозможен " +
+                "(пользователь не залогинен). Состояние НЕ трогаем.")
+            return@withContext ForceRefreshResult(
+                tokenRefreshed = false,
+                tokenValid = false,
+                message = "Нет сохранённого токена — обновлять нечего. Войдите в аккаунт.",
+            )
+        }
+
+        // Шаг 1: validate текущего токена через лёгкий VK API вызов.
+        // getExchangeTokenDetailed → execute → auth.getExchangeToken.
+        //   Success       → токен валиден (VK принял API-запрос).
+        //   TokenInvalid  → VK отверг (err=5, не subcode 1130).
+        //   Unavailable   — err=3/15/1130 или сеть — токен возможно валиден,
+        //                   exchange_token просто недоступен (web-токены
+        //                   принципиально не получают exchange_token).
+        var tokenValid = false
+        try {
+            val verify = api.getExchangeTokenDetailed(originalToken)
+            tokenValid = verify is ExchangeTokenResult.Success
+            AppLog.i(TAG, "#FORCE-REFRESH-KEYS: validate getExchangeTokenDetailed → " +
+                "$verify (tokenValid=$tokenValid)")
+        } catch (e: Exception) {
+            AppLog.w(TAG, "#FORCE-REFRESH-KEYS: validate failed: ${e.message} — продолжаем refresh")
+        }
+
+        // Шаг 2: silent refresh через ensureFreshToken(force=true).
+        // force=true bypasses hasValidAccessToken() short-circuit → реально
+        // запускает Path 1.5 / WEB-MECHANISM. Внутри refreshMutex.withLock.
+        // НЕ вызывает signOut/clear/clearAccessToken ни при каком исходе.
+        var refreshed = false
+        try {
+            val newToken = ensureFreshToken(force = true)
+            val storedAfter = storage.accessToken()
+            refreshed = newToken != null &&
+                !storedAfter.isNullOrBlank() &&
+                storedAfter != originalToken
+            AppLog.i(TAG, "#FORCE-REFRESH-KEYS: ensureFreshToken(force=true) → " +
+                "newToken=${if (newToken != null) "yes(len=${newToken.length})" else "null"}, " +
+                "storedChanged=$refreshed")
+        } catch (e: Exception) {
+            AppLog.w(TAG, "#FORCE-REFRESH-KEYS: ensureFreshToken failed: ${e.message} — " +
+                "оригинальный токен сохранён, auth не сломан")
+        }
+
+        // Финальная defensive-проверка: токен в storage не должен быть пустым.
+        val finalToken = storage.accessToken()
+        if (finalToken.isNullOrBlank()) {
+            // Этого не должно случиться (ensureFreshToken не чистит токен,
+            // §50 #TOKEN-LIFECYCLE-FIX), но defensive — сообщаем пользователю.
+            AppLog.e(TAG, "#FORCE-REFRESH-KEYS: ВАЖНО — токен в storage пуст после refresh! " +
+                "Это НЕ должно происходить (оригинал был: ${originalToken.take(8)}…). " +
+                "Auth не сломан окончательно — попробуйте перезапустить приложение.")
+            return@withContext ForceRefreshResult(
+                tokenRefreshed = false,
+                tokenValid = false,
+                message = "Обновление не удалось — токен не получен. Авторизация не затронута. " +
+                    "Попробуйте позже или перезапустите приложение.",
+            )
+        }
+
+        val msg = when {
+            refreshed -> "Ключи обновлены: получен свежий access_token " +
+                "(silent refresh через web-сессию, без выхода из аккаунта)."
+            tokenValid -> "Токен валиден — обновление не требовалось. " +
+                "Web-сессия и device_id не тронуты."
+            else -> "Обновление ключей выполнено; текущий токен сохранён. " +
+                "Web-сессия и device_id не тронуты. Если API-запросы падают — " +
+                "попробуйте войти заново."
+        }
+        AppLog.i(TAG, "#FORCE-REFRESH-KEYS: DONE — refreshed=$refreshed, tokenValid=$tokenValid")
+        ForceRefreshResult(
+            tokenRefreshed = refreshed,
+            tokenValid = tokenValid,
+            message = msg,
+        )
+    }
+
+    // =====================================================================
     // S7-4: Session keep-alive    // =====================================================================
     // S7-4: Session keep-alive
     // =====================================================================
@@ -1688,3 +1813,24 @@ class ExchangeAuthRepository(
  *                 Нужен повтор с бэк-оффом (а не ожидание полного 60с цикла).
  */
 enum class KeepAliveResult { NOT_NEEDED, REFRESHED, FAILED }
+
+/**
+ * #FORCE-REFRESH-KEYS (2026-12-16): результат принудительного обновления ключей
+ * ([ExchangeAuthRepository.forceRefreshAuthKeys]) — для кнопки «Обновление ключей
+ * авторизации принудительно (в ручную)» в Настройки → Разработка.
+ *
+ *  - [tokenRefreshed] — silent refresh выдал НОВЫЙ access_token (web-сессия
+ *    обменяла cookies через login.vk.ru/?act=web_token или скрытый WebView).
+ *    false = токен остался прежним (валидным или нет — см. [tokenValid]).
+ *  - [tokenValid] — лёгкий VK API вызов (auth.getExchangeToken) с текущим
+ *    токеном прошёл успешно (токен работает). false = VK отверг или сеть.
+ *  - [message] — человекочитаемое описание для Toast/UI.
+ *
+ * Гарантия: при любом исходе access_token в storage НЕ пуст (либо обновлённый,
+ * либо оригинальный — функция никогда не вызывает signOut/clear/clearAccessToken).
+ */
+data class ForceRefreshResult(
+    val tokenRefreshed: Boolean,
+    val tokenValid: Boolean,
+    val message: String,
+)

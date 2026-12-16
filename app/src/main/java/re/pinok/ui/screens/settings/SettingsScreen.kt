@@ -714,6 +714,97 @@ private fun DevTab(
                 }
             }
         }
+        // #FORCE-REFRESH-KEYS (2026-12-16) кнопка принудительного обновления ключей (без logout)
+        // — кнопка в раздел «Разработка» (SettingsTab.DEVELOPMENT). Инициирует
+        // ExchangeAuthRepository.forceRefreshAuthKeys(): validate (auth.getExchangeToken)
+        // + silent refresh (Path 1.5 / WEB-MECHANISM), БЕЗ logout / чистки cookies /
+        // регенерации device_id. Подробности и гарантии — в KDoc функции.
+        item { SectionHeader("Ключи доступа") }
+        item {
+            var showConfirm by remember { mutableStateOf(false) }
+            var refreshing by remember { mutableStateOf(false) }
+            // #FORCE-REFRESH-KEYS confirm dialog — текст соответствует запросу пользователя.
+            if (showConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showConfirm = false },
+                    title = { Text("Обновить ключи авторизации?") },
+                    text = {
+                        Text(
+                            "Будет выполнено принудительное обновление всех обновляемых " +
+                                "ключей доступа. Выход из аккаунта не требуется. Продолжить?",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = !refreshing,
+                            onClick = {
+                                showConfirm = false
+                                refreshing = true
+                                scope.launch {
+                                    val result = try {
+                                        app.exchangeAuthRepository.forceRefreshAuthKeys()
+                                    } catch (e: Exception) {
+                                        re.pinok.util.AppLog.w(
+                                            "SettingsScreen",
+                                            "#FORCE-REFRESH-KEYS: exception — ${e.message}",
+                                        )
+                                        re.pinok.auth.exchange.ForceRefreshResult(
+                                            tokenRefreshed = false,
+                                            tokenValid = false,
+                                            message = "Ошибка обновления: ${e.message ?: "unknown"}. " +
+                                                "Авторизация не затронута.",
+                                        )
+                                    }
+                                    refreshing = false
+                                    Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                                }
+                            },
+                        ) { Text("Обновить") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showConfirm = false }) { Text("Отмена") }
+                    },
+                )
+            }
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !refreshing) { showConfirm = true },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Обновление ключей авторизации принудительно (в ручную)",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            "Принудительно обновляет все обновляемые ключи доступа " +
+                                "без выхода из аккаунта.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (refreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
