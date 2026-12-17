@@ -178,6 +178,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -307,6 +309,70 @@ private fun applyQualityPin(player: ExoPlayer, qualityKey: String?) {
         builder.setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
     }
     player.trackSelectionParameters = builder.build()
+}
+
+// #NO-ADAPTIVE-QUALITY 2026-12-17 VK adaptive quality disabled — качество
+// фиксируется на одной video-дорожке через TrackSelectionOverride, авто-
+// переключение rendition'ов HLS/DASH выключено.
+// #AUDIO-DUCKING-FIX 2026-12-17 без авто-переключения кодек не реинитится →
+// звук не «проваливается»/не затухает при смене качества (fix audio ducking).
+//
+// setMaxVideoSize (см. applyQualityPin) только ФИЛЬТРУЕТ дорожки по высоте,
+// но НЕ запрещает ABR блуждать между оставшимися rendition'ами. Чтобы убрать
+// авто-переключение полностью — пиним ОДНУ дорожку через TrackSelectionOverride
+// с единственным trackIndex (Media3 doc: "Constructs an instance to force
+// trackIndex in trackGroup to be selected" — fixed selection, no adaptation).
+//
+// Вызывается из Player.Listener.onTracksChanged ПОСЛЕ применения applyQualityPin:
+//  - mp4 (прогрессив, одна дорожка) — override no-op (всё равно один трек);
+//  - HLS/DASH (несколько rendition'ов) — override фиксирует ОДНУ дорожку,
+//    ближайшую к preferredHeight (или максимальную, если preferredHeight=null
+//    — режим «Авто»: пользователь явно выбрал поток, но авто-переключение
+//    выключено по требованию юзера «вообще запрещать автоматически менять
+//    качество видео»).
+//
+//  Источник: developer.android.com/reference/androidx/media3/common/
+// TrackSelectionParameters.Builder#addOverride(TrackSelectionOverride) +
+// TrackSelectionOverride(TrackGroup, int) — "force trackIndex to be selected".
+// internal: переиспользуется из VideoPipActivity (PiP тоже пинит дорожку —
+// авто-переключение выключено везде по требованию юзера).
+internal fun pinVideoTrackNonAdaptive(player: ExoPlayer, tracks: Tracks, preferredHeight: Int?) {
+    var bestGroup: TrackGroup? = null
+    var bestIndex = -1
+    var bestScore = Long.MIN_VALUE
+    for (group in tracks.groups) {
+        if (group.type != C.TRACK_TYPE_VIDEO) continue
+        val mediaTrackGroup = group.mediaTrackGroup
+        for (i in 0 until mediaTrackGroup.length) {
+            // isTrackSupported — устройство умеет декодировать этот формат
+            // (скрин HEVC-likely rendition'ов на устройствах без HEVC).
+            if (!group.isTrackSupported(i)) continue
+            val fmt = mediaTrackGroup.getFormat(i)
+            val h = if (fmt.height > 0) fmt.height else 0
+            // Близость к preferredHeight: ближе = выше score.
+            // preferredHeight=null/0 → предпочитаем максимальную высоту
+            // (режим «Авто»: поток выбран, но без ABR-блуждания).
+            val score = if (preferredHeight != null && preferredHeight > 0) {
+                -(kotlin.math.abs(h - preferredHeight).toLong())
+            } else {
+                h.toLong()
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestGroup = mediaTrackGroup
+                bestIndex = i
+            }
+        }
+    }
+    if (bestGroup == null || bestIndex < 0) return
+    val override = TrackSelectionOverride(bestGroup, bestIndex)
+    // setOverrideForType заменяет ВСЕ overrides видео-типа — идемпотентно
+    // при повторных onTracksChanged (последний pin выигрывает).
+    val params = player.trackSelectionParameters.buildUpon()
+        .setOverrideForType(override)
+        .build()
+    player.trackSelectionParameters = params
+    AppLog.i("NO-ADAPTIVE-QUALITY", "video track pinned (idx=$bestIndex, h=${bestGroup?.getFormat(bestIndex)?.height ?: '?'}, prefH=$preferredHeight)")
 }
 
 // #VIDEO-DASH-MIMEBYKEY: единый MIME-резолвер для адаптивных потоков. VK присылает
@@ -1913,6 +1979,15 @@ fun VideoPlayerScreen(
                                     "pos=${self.currentPosition / 1000}s " +
                                     "url=${self.currentMediaItem?.localConfiguration?.uri?.toString()?.take(50)}"
                             )
+                            // #NO-ADAPTIVE-QUALITY 2026-12-17: пиним ОДНУ video-дорожку
+                            // через TrackSelectionOverride → ABR не переключает rendition'ы
+                            // HLS/DASH автоматически (fix audio ducking on quality switch).
+                            // preferredHeight: при selectedHls (Авто) — null → выбираем
+                            // максимальную поддерживаемую дорожку; иначе высота из ключа
+                            // выбранного качества (mp4_720 → 720).
+                            val pinKey = if (selectedHls) null else qualityOptions.getOrNull(selectedQualityIndex)?.key
+                            val pinHeight = pinKey?.substringAfter("_")?.toIntOrNull()
+                            pinVideoTrackNonAdaptive(self, tracks, pinHeight)
                         }
 
                         override fun onPlaybackStateChanged(state: Int) {
@@ -2121,10 +2196,18 @@ fun VideoPlayerScreen(
 
         // W30-STABILITY: перезагрузка источника — reapplied сохранённый rate,
         // иначе скорость сбрасывается в 1.0 при каждой смене качества.
+        // #SPEED-HANDOFF 2026-12-17 скорость reapplied после prepare() на живом
+        // плеере — audio session stable, без recreate (fix audio ducking).
         player.setPlaybackSpeed(playbackRate)
         // W30-STABILITY #QUALITY-PIN: ручной выбор конкретного качества пинит
         // ABR — между ручными сменами плеер не должен сам прыгать по вариантам.
+        // #NO-ADAPTIVE-QUALITY 2026-12-17: setMaxVideoSize фильтрует по высоте,
+        // финальный пин одной дорожки делает onTracksChanged (см. listener выше).
         applyQualityPin(player, option.key)
+        // #QUALITY-PERSIST 2026-12-17: выбранное пользователем качество
+        // персистится в SovaPrefs → при следующем открытии ЭТОГО или другого
+        // видео стартует с ним (videoPreferredQuality, VideoQuality.selectIndex).
+        scope.launch { app.prefs.setVideoPreferredQuality(option.key.substringAfter("_")) }
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -2171,10 +2254,18 @@ fun VideoPlayerScreen(
         player.prepare()
 
         // W30-STABILITY: reapplied сохранённый rate и при смене на HLS.
+        // #SPEED-HANDOFF 2026-12-17 скорость reapplied после prepare() на живом
+        // плеере — audio session stable, без recreate (fix audio ducking).
         player.setPlaybackSpeed(playbackRate)
         // W30-STABILITY #QUALITY-PIN: «Авто» (HLS) — пользователь явно выбрал
-        // адаптивный поток, пин ABR снимается (дефолтные ограничения).
+        // адаптивный поток, пин ABR по высоте снимается (дефолтные ограничения).
+        // #NO-ADAPTIVE-QUALITY 2026-12-17: тем не менее ОДНУ дорожку пиним через
+        // onTracksChanged (preferredHeight=null → максимальную поддерживаемую) —
+        // авто-переключение rendition'ов выключено полностью по требованию юзера.
         applyQualityPin(player, null)
+        // #QUALITY-PERSIST 2026-12-17: «Авто» тоже персистится — при следующем
+        // открытии видео стартует с adaptive ключа (videoPreferredQuality="auto").
+        scope.launch { app.prefs.setVideoPreferredQuality("auto") }
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -3709,12 +3800,19 @@ fun VideoPlayerScreen(
                                     },
                                     onPlaybackRateSelected = { rate ->
                                         playbackRate = rate
+                                        // #SPEED-HANDOFF 2026-12-17: setPlaybackSpeed =
+                                        // PlaybackParameters(speed, /*pitch=*/1.0f) — Media3
+                                        // Sonic time-stretch с preserved pitch (без «беличьего»
+                                        // голоса). Reapply после handoff (PiP/background).
                                         exoPlayer.setPlaybackSpeed(rate)
-                                        // #PLYR-PATTERNS: персист скорости в SovaPrefs —
-                                        // при следующем открытии любого видео ExoPlayer
-                                        // стартует с этой скоростью (см. remember(resolvedVideo)
-                                        // инициализация playbackRate выше). coerceIn —
-                                        // защита от значений вне диапазона 0.25..4.0.
+                                        // #PLYR-PATTERNS + #SPEED-PERSIST 2026-12-17: персист
+                                        // скорости в SovaPrefs — при следующем открытии любого
+                                        // видео ExoPlayer стартует с этой скоростью (см.
+                                        // remember(resolvedVideo) инициализация playbackRate
+                                        // выше). coerceIn — защита от значений вне 0.25..4.0.
+                                        // Скорость переживает foreground→background→PiP handoff
+                                        // (VideoPlaybackBus.playerRef = общий инстанс плеера;
+                                        // PiP читает EXTRA_PLAYBACK_RATE из VideoPlaybackBus).
                                         scope.launch { app.prefs.setVideoPlaybackRate(rate) }
                                     },
                                     isLoop = isLoop,

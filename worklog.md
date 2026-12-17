@@ -1,3 +1,42 @@
+## 2026-12-17 — #VIDEO-QUALITY-SPEED: запрет adaptive quality + speed handoff + cache research
+
+**Симптомы пользователя (5 вопросов)**:
+1. «Кэш у видео плеера, при работе из фона и PiP плеерам общий — это же может улучшить позиционирование и передачу параметров между ними?»
+2. «Почему есть проблемы с затуханием звука при авто-изменении качества?»
+3. «Надо вообще ВК запрещать автоматически менять качество видео.» (команда)
+4. «Какие улучшения можно ввести для улучшения работы видео плеера при ускоренном воспроизведении видео?»
+5. «Поищи возможные решения в интернете.»
+
+**Исследование архитектуры** (см. подробный отчёт в commit message и финальном report):
+- **Cache (Q1)**: видео-кэша НЕТ ВООБЩЕ — `SimpleCache`/`CacheDataSource` в video-пути отсутствуют (только `OkHttpDataSource`/`DefaultHttpDataSource` напрямую, без обёртки кэшем). Исторически кэш был только для аудио-HLS и убран (Fix #73→#76: AES-128 ключи истекают быстрее, чем юзер перепрослушивает → `PARSING_CONTAINER_UNSUPPORTED`). Sharing неприменим — нечего разделять. Текущий handoff позиции/параметров через `VideoPlaybackBus.sharedPositionMs` + `PlaybackPositionStore` (persistent JSON) + Intent extras (`EXTRA_PLAYBACK_RATE`) — достаточен и не требует кэша.
+- **Player instance**: НЕ singleton. VideoPlayerScreen создаёт ExoPlayer, передаёт ref в `VideoPlaybackBus.playerRef` (общий для foreground+background service). VideoPipActivity создаёт СВОЙ отдельный ExoPlayer (PiP-инстанс). Handoff позиции — через `VideoPlaybackBus.sharedPositionMs` + Intent extra.
+- **Audio ducking (Q2)**: root cause — `AdaptiveTrackSelection.Factory(12s/25s/3s/0.9f)` в `DefaultTrackSelector` разрешает ABR блуждать между rendition'ами HLS/DASH. При смене rendition (особенно с сменой codec/audio track) audio renderer реинитится → краткий gap/«провал» звука. Manual switchQuality через `setMediaItem`+`prepare` на ТОМ ЖЕ инстансе (audio session stable) — recreate player НЕ происходит. Issue androidx/media#2299 "Decoder freezes on quality switch when playing HLS LL stream" — известная проблема.
+- **VK URL format**: VK отдаёт КАК прогрессивные mp4 (mp4_2160…mp4_144 — по URL на качество) ТАК и адаптивные манифесты (hls/hls_fmp4/hls_ondemand/dash_webm/dash_webm_av1/dash_sep/dash_ondemand). Для адаптивных ABR активен → нужны ограничения.
+
+**Реализованные правки (минимальные, безопасные)**:
+
+- **#NO-ADAPTIVE-QUALITY VideoPlayerScreen.kt:339-376** — новая internal-функция `pinVideoTrackNonAdaptive(player, tracks, preferredHeight)`: в `onTracksChanged` находит video TrackGroup, выбирает ОДНУ дорожку (ближайшую к preferredHeight, или максимальную если null = «Авто»), применяет `TrackSelectionOverride(group, singleIndex)` через `setOverrideForType` → fixed selection, NO adaptation. Media3 doc: "Constructs an instance to force trackIndex in trackGroup to be selected".
+- **#NO-ADAPTIVE-QUALITY VideoPlayerScreen.kt:1980-1988** — вызов `pinVideoTrackNonAdaptive` из `onTracksChanged` listener главного плеера. preferredHeight = высота из `selectedQualityIndex` (mp4_720 → 720); при `selectedHls` (Авто) → null → максимальная поддерживаемая дорожка.
+- **#NO-ADAPTIVE-QUALITY VideoPipActivity.kt:618-627** — `onTracksChanged` listener в PiP `buildPlayer`: `pinVideoTrackNonAdaptive(exo, tracks, null)` (PiP играет фиксированный URL без UI качества → preferredHeight=null → максимальная дорожка, пиним).
+- **#AUDIO-DUCKING-FIX VideoPlayerScreen.kt:2195-2204 + 2254-2263 + VideoPipActivity.kt:618-627** — без авто-переключения кодек не реинитится → звук не «проваливается». Manual switchQuality уже использовал `setMediaItem`+`prepare` на ТОМ ЖЕ инстансе (audio session stable) — recreate player НЕ происходит; добавлены комментарии маркирующие это (fix audio ducking on quality switch).
+- **#QUALITY-PERSIST VideoPlayerScreen.kt:2205-2208 + 2264-2266** — `switchQuality`/`switchToHls` теперь персистят выбор в `SovaPrefs.setVideoPreferredQuality` → при следующем открытии видео стартует с ним (раньше только через SettingsScreen).
+- **#SPEED-PERSIST VideoPlayerScreen.kt:3799-3815** — комментарий-маркер: скорость уже персистится в `SovaPrefs.setVideoPlaybackRate` (`onPlaybackRateSelected`), читается в `remember(resolvedVideo)` (`prefsSnapshot?.videoPlaybackRate`).
+- **#SPEED-HANDOFF VideoPlayerScreen.kt:2197-2199, 2255-2257, 3799-3805 + VideoPipActivity.kt:596-601** — комментарий-маркер: `setPlaybackSpeed` reapplied после каждого `prepare()` (switchQuality, switchToHls, retry-paths, PiP buildPlayer). `setPlaybackSpeed = PlaybackParameters(speed, 1.0f)` — Media3 Sonic time-stretch с preserved pitch (без «беличьего» голоса). Скорость наследуется foreground→background (общий `VideoPlaybackBus.playerRef`) и foreground→PiP (Intent extra из `VideoPlaybackBus.playbackRate`).
+
+**Не реализовано (research-only, см. отчёт Q1/Q4)**:
+- Shared video cache: НЕ реализовано — видео-кэша нет ВООБЩЕ; добавление `SimpleCache` для видео = большой риск (signed VK URLs с expiration, disk space, eviction). Текущий handoff через `VideoPlaybackBus`+`PlaybackPositionStore` достаточен.
+- Speed UI >2x: НЕ добавлено — `PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]` без изменений; `PlaybackParameters(speed, 1.0f)` уже даёт pitch-preserving time-stretch до 4x (Sonic). PiP clamp `coerceIn(0.25f, 2f)` оставлен как есть (UI max=2x). Не введены новые зависимости.
+
+**Static checks**: nested-comments CLEAN (250 files), brace/paren balance симметрична (delta { / } = 9/9 VideoPlayerScreen, 1/1 VideoPipActivity; delta ( / ) = 58/58 и 6/6), secrets без новых попаданий (2 pre-existing в worklog.md — исторические упоминания VK client_secret, не мои).
+
+**Web research (Q5)** — авторитетные источники:
+- developer.android.com/reference/androidx/media3/common/TrackSelectionParameters.Builder — `addOverride(TrackSelectionOverride)`, `setOverrideForType(TrackSelectionOverride)`, `setMaxVideoSize`, `setMaxVideoBitrate`, `setForceHighestSupportedBitrate`.
+- developer.android.com/reference/androidx/media3/common/TrackSelectionOverride — "Constructs an instance to force trackIndex in trackGroup to be selected" (fixed selection, no adaptation).
+- developer.android.com/reference/androidx/media3/common/PlaybackParameters — "PlaybackParameters(speed) → pitch of audio will not be adjusted, so the effect is to time-stretch the audio" (Sonic, pitch=1.0 preserved).
+- developer.android.com/reference/androidx/media3/common/Tracks.Group — `getMediaTrackGroup()`, `getType()`, `isTrackSupported(int)`, `getTrackFormat(int)`, `length`.
+- github.com/androidx/media/issues/2299 — "Decoder freezes on quality switch when playing HLS LL stream" (known Media3 issue, pattern: HLS quality switches cause decoder stalls).
+
+
 ## 2026-12-16 — #FORCE-REFRESH-KEYS: кнопка принудительного обновления ключей (Настройки → Разработка)
 
 **Симптом пользователя**: «Нужно сделать кнопку в настройках, при нажатии которой все ключи авторизации которые могут обновиться — обновляются, но БЕЗ выхода из аккаунта. Кнопка "Обновить ключи доступа", должна располагаться: Настройки → Разработка, с надписью "Обновление ключей авторизации принудительно (в ручную)". Не должно поломать авторизацию».
@@ -14809,7 +14848,8 @@ getCallParticipants (совпадает с нашим кодом). Расхож�
      сигналинг сразу на ring (incoming=true → tgt=accept);
    - вызовы ensureIncomingSignalingOnRing во всех 4 коллекторах входящих (LP 115 / queuev4 /
      events_queue / calls-очередь) + handleQueuev4Incoming (реальный payload и "-1").
-3. CallScreen: al signaling = deps.signaling вместо emember { CallSignalingClient(deps.httpClient) } —
+3. CallScreen: al signaling = deps.signaling вместо 
+emember { CallSignalingClient(deps.httpClient) } —
    переиспользует общий клиент (при running от SovaApp start не перезапускается, accept идёт на уже открытом WS).
 4. IncomingCallScreen (performIncomingDecline): al signaling = deps.signaling вместо создания своего.
    if (isRunning()) stop() — чтобы не гасить WS, если клиент нужен активному звонку.
@@ -24943,7 +24983,8 @@ failedPhotos, не рвут весь батч — parity с null-веткой. �
 и при попытке открыть не было молчаливой ошибки».
 
 ### Реверс снапшота (суб-агенты: SCOUT/HUNTER/TRACER)
-- VK Donut paywall: у ПЛАТНОГО видео в объекте есть estriction{title:"Только для донов автора",
+- VK Donut paywall: у ПЛАТНОГО видео в объекте есть 
+estriction{title:"Только для донов автора",
   text, button:{action:"donat", title:"299 ₽/мес", action_url:"...?levelId=3516&w=donut_payment-..."},
   blur:1, can_play:0, can_preview:0}. У бесплатных поля НЕТ, есть views/local_views.
 - post.is_donut у постов = false у всех — НЕ маркер доступности; решает restriction В НУТРИ вложения video.

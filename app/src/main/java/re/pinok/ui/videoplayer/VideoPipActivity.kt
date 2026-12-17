@@ -51,6 +51,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -58,6 +59,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import re.pinok.ui.screens.videoplayer.pinVideoTrackNonAdaptive
 // #PIP-TEXTUREVIEW (2026-12-02): явный TextureView для рендера в PiP —
 // PlayerView не даёт публичного setSurfaceType в media3 1.8.0.
 import android.view.TextureView
@@ -592,6 +594,10 @@ class VideoPipActivity : ComponentActivity() {
         exo.seekTo(seekPos)
         AppLog.i(TAG, "#GLOBAL-POSITION: PiP seekTo=$seekPos (global=$globalPos intent=$position)")
         // #PIP-INHERIT-SETTINGS: скорость воспроизведения наследуется от видеоплеера.
+        // #SPEED-HANDOFF 2026-12-17: setPlaybackSpeed = PlaybackParameters(speed, 1.0f)
+        // — Media3 Sonic time-stretch, pitch preserved (без «беличьего» голоса).
+        // Скорость наследуется из VideoPlaybackBus.playbackRate (setVideoMeta из
+        // VideoPlayerScreen) → EXTRA_PLAYBACK_RATE Intent extra → seekTo+setSpeed.
         exo.setPlaybackSpeed(playbackRate)
         exo.playWhenReady = true
         exo.addListener(object : Player.Listener {
@@ -607,6 +613,17 @@ class VideoPipActivity : ComponentActivity() {
                     playing,
                     posKey ?: "",
                 )
+            }
+
+            // #NO-ADAPTIVE-QUALITY 2026-12-17: пиним ОДНУ video-дорожку через
+            // TrackSelectionOverride → ABR не переключает rendition'ы HLS/DASH
+            // автоматически (fix audio ducking on quality switch).
+            // PiP играет конкретный URL без UI выбора качества → preferredHeight=null
+            // → выбираем максимальную поддерживаемую дорожку и фиксируем её.
+            // #AUDIO-DUCKING-FIX 2026-12-17: без авто-переключения кодек не
+            // реинитится → звук не «проваливается».
+            override fun onTracksChanged(tracks: Tracks) {
+                pinVideoTrackNonAdaptive(exo, tracks, /* preferredHeight = */ null)
             }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
