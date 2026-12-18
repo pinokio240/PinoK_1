@@ -375,6 +375,61 @@ internal fun pinVideoTrackNonAdaptive(player: ExoPlayer, tracks: Tracks, preferr
     AppLog.i("NO-ADAPTIVE-QUALITY", "video track pinned (idx=$bestIndex, h=${bestGroup?.getFormat(bestIndex)?.height ?: '?'}, prefH=$preferredHeight)")
 }
 
+// #NO-ADAPTIVE-AUDIO (2026-12-18): пин ОДНОЙ аудио-дорожки — highest bitrate.
+// Причина: 589b79d пинил только C.TRACK_TYPE_VIDEO, аудио-рендишены HLS/DASH
+// оставались адаптивными → ExoPlayer переключал их по bandwidthFraction.
+// У разных аудио-рендишенов РАЗНАЯ громкость (loudness не нормализована между
+// rendition'ами) и битрейт → слышимые скачки громкости и качества звука при
+// каждом ABR-переключении. Пин дорожки устраняет оба симптома.
+// Язык сохраняется: приоритет — язык дорожки, которую ExoPlayer УЖЕ выбрал
+// (isTrackSelected), затем максимальный битрейт внутри этого языка.
+// internal: переиспользуется из VideoPipActivity (как pinVideoTrackNonAdaptive).
+// setOverrideForType per-type: аудио-override не затрагивает видео-override.
+internal fun pinAudioTrackNonAdaptive(player: ExoPlayer, tracks: Tracks) {
+    // Шаг A: язык уже выбранной аудио-дорожки (до нашего override)
+    var selectedLang: String? = null
+    for (group in tracks.groups) {
+        if (group.type != C.TRACK_TYPE_AUDIO) continue
+        for (i in 0 until group.mediaTrackGroup.length) {
+            if (group.isTrackSelected(i)) {
+                selectedLang = group.mediaTrackGroup.getFormat(i).language
+            }
+        }
+    }
+    // Шаг B: лучший кандидат — совпадение языка (важнее битрейта), затем макс. битрейт
+    var bestGroup: TrackGroup? = null
+    var bestIndex = -1
+    var bestScore = Long.MIN_VALUE
+    for (group in tracks.groups) {
+        if (group.type != C.TRACK_TYPE_AUDIO) continue
+        val mediaTrackGroup = group.mediaTrackGroup
+        for (i in 0 until mediaTrackGroup.length) {
+            // isTrackSupported — устройство умеет декодировать этот аудио-кодек
+            if (!group.isTrackSupported(i)) continue
+            val fmt = mediaTrackGroup.getFormat(i)
+            val br = if (fmt.bitrate > 0) fmt.bitrate else 0
+            val langMatch = selectedLang != null && fmt.language == selectedLang
+            // score: совпадение языка даёт +1e9, битрейт добавляется сверху
+            val score = (if (langMatch) 1_000_000_000L else 0L) + br
+            if (score > bestScore) {
+                bestScore = score
+                bestGroup = mediaTrackGroup
+                bestIndex = i
+            }
+        }
+    }
+    if (bestGroup == null || bestIndex < 0) return
+    val override = TrackSelectionOverride(bestGroup, bestIndex)
+    val params = player.trackSelectionParameters.buildUpon()
+        .setOverrideForType(override)
+        .build()
+    player.trackSelectionParameters = params
+    AppLog.i(
+        "NO-ADAPTIVE-AUDIO",
+        "audio track pinned (idx=$bestIndex, lang=${bestGroup?.getFormat(bestIndex)?.language ?: '?'}, br=${bestGroup?.getFormat(bestIndex)?.bitrate ?: 0})"
+    )
+}
+
 // #VIDEO-DASH-MIMEBYKEY: единый MIME-резолвер для адаптивных потоков. VK присылает
 // либо HLS (.m3u8), либо DASH (.mpd / dash_ondemand / dash_sep) без mp4/hls.
 // ExoPlayer определяет контейнер по MIME, поэтому для DASH нужно явно выставить
@@ -1988,6 +2043,11 @@ fun VideoPlayerScreen(
                             val pinKey = if (selectedHls) null else qualityOptions.getOrNull(selectedQualityIndex)?.key
                             val pinHeight = pinKey?.substringAfter("_")?.toIntOrNull()
                             pinVideoTrackNonAdaptive(self, tracks, pinHeight)
+                            // #NO-ADAPTIVE-AUDIO 2026-12-18: пин аудио-дорожки
+                            // (highest bitrate, язык сохранён) — устраняет
+                            // авто-изменение качества звука и скачки громкости
+                            // между rendition'ами HLS/DASH.
+                            pinAudioTrackNonAdaptive(self, tracks)
                         }
 
                         override fun onPlaybackStateChanged(state: Int) {

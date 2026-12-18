@@ -1,3 +1,21 @@
+## 2026-12-18 — #AUDIO-QUALITY-VOLUME: фикс авто-изменения качества звука и громкости + mobile-network аудит
+
+**Симптом пользователя**: «Происходит авто-изменение качества звука и громкости во время воспроизведения. Найти устранить причины, поискать лучшие решения для качественного воспроизведения аудио-дорожки в видео и для мобильного интернета».
+
+**Root cause (concrete)**: коммит 589b79d (#NO-ADAPTIVE-QUALITY) пинил ТОЛЬКО `C.TRACK_TYPE_VIDEO` через `TrackSelectionOverride`. Аудио-рендишены HLS/DASH оставались адаптивными → ExoPlayer переключал их по bandwidthFraction (3s re-eval). У разных аудио-рендишенов РАЗНАЯ громкость (loudness между rendition'ами VK не нормализована) и битрейт → каждый ABR-переключение = слышимый скачок громкости + изменение качества звука. Это известная Media3-проблема (androidx/media#2299 — decoder/renderer reinit на quality switch).
+
+**Правки**:
+- **#NO-ADAPTIVE-AUDIO VideoPlayerScreen.kt:378-431**: новая `internal fun pinAudioTrackNonAdaptive(player, tracks)` — пин ОДНОЙ аудио-дорожки через `TrackSelectionOverride` + `setOverrideForType` (per-type: не затрагивает видео-override). Язык сохраняется: приоритет — язык дорожки, которую ExoPlayer УЖЕ выбрал (`isTrackSelected`), затем максимальный битрейт внутри этого языка; если ничего не выбрано — highest bitrate overall. `isTrackSupported` фильтрует undecodable форматы. Вызов из `onTracksChanged` главного плеера (рядом с pinVideoTrackNonAdaptive).
+- **#NO-ADAPTIVE-AUDIO VideoPipActivity.kt:626-632**: тот же вызов в PiP `onTracksChanged` (+import) — PiP тоже не переключает аудио-рендишены.
+- Фоновое воспроизведение (VideoPlaybackService) получает фикс автоматически — разделяет playerRef с главным плеером (VideoPlaybackBus).
+
+**Аудит остального (без правок — уже оптимально)**:
+- громкость: программные `volume`-манипуляции только пользовательские (mute-toggle, свайп-жест громкости, слайдер) — авто-манипуляций нет; `handleAudioFocus=true` оставлен (стандартный системный ducking при уведомлениях — отключать нельзя, сломает этикет аудиофокуса);
+- mobile network: `VideoPlayerConfig` уже настроен (8s/40s Wi-Fi, 12s/60s mobile, 90s/120s long, back-buffer 30s, playback 2.5s / rebuffer 5s, prioritizeTimeOverSize на mobile); chunkless-prep уже включён (DefaultMediaSourceFactory default для HLS/DASH); общий DefaultBandwidthMeter переживает пересоздания плеера (#VIDEO-JITTER-DIAG).
+
+**Static checks**: check-nested-comments.py CLEAN (250 files); brace/paren balance vs HEAD: VideoPlayerScreen { 9/9, ( 34/34; VideoPipActivity { 0/0, ( 2/2 — симметрично.
+
+
 ## 2026-12-18 — #FORCE-REFRESH-KEYS-UI: кнопка обновления ключей приведена к общему стилю настроек
 
 **Симптом пользователя**: «я же просил КНОПКУ, а не пойми что, посмотри как оформляются другие подобные места» — действие force-refresh из #FORCE-REFRESH-KEYS (2026-12-16) выглядело самодельной карточкой, а не как остальные интерактивные пункты настроек.

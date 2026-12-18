@@ -59,6 +59,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import re.pinok.ui.screens.videoplayer.pinAudioTrackNonAdaptive
 import re.pinok.ui.screens.videoplayer.pinVideoTrackNonAdaptive
 // #PIP-TEXTUREVIEW (2026-12-02): явный TextureView для рендера в PiP —
 // PlayerView не даёт публичного setSurfaceType в media3 1.8.0.
@@ -624,6 +625,10 @@ class VideoPipActivity : ComponentActivity() {
             // реинитится → звук не «проваливается».
             override fun onTracksChanged(tracks: Tracks) {
                 pinVideoTrackNonAdaptive(exo, tracks, /* preferredHeight = */ null)
+                // #NO-ADAPTIVE-AUDIO 2026-12-18: пин аудио-дорожки (highest
+                // bitrate, язык сохранён) — PiP не переключает аудио-рендишены,
+                // громкость и качество звука стабильны.
+                pinAudioTrackNonAdaptive(exo, tracks)
             }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
