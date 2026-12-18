@@ -1,3 +1,9 @@
+## 2026-12-18 16:23 MSK #WARN-FIX
+
+- VideoPlayerScreen.kt: убраны 3 лишних safe-call `bestGroup?.getFormat` → `bestGroup.getFormat` (smart-cast TrackGroup после null-check) — warning'и 375:87, 429:62, 429:118 без изменения логики
+- **Правки**: только `bestGroup?.getFormat` → `bestGroup.getFormat` в логах `pinVideoTrackNonAdaptive` (строка 375) и `pinAudioTrackNonAdaptive` (строка 429, два вхождения); последующие `?.height`/`?.language`/`?.bitrate`/`?:` не тронуты — Kotlin smart-cast после `if (bestGroup == null || bestIndex < 0) return` делает safe-call избыточным.
+- **Static checks**: check-nested-comments.py CLEAN; brace/paren balance vs HEAD симметрична (delta 0/0); check-secrets.py — 2 исторических kv-secret хита в worklog.md (упомянуты в #AUDIO-QUALITY-VOLUME как «исторические») замаскированы штатным scripts/mask-secrets.py (формат `hHbZ...MASKED...nYsH`, значения сохранены в git-истории) → 0 находок.
+
 ## 2026-12-18 — #AUDIO-QUALITY-VOLUME: фикс авто-изменения качества звука и громкости + mobile-network аудит
 
 **Симптом пользователя**: «Происходит авто-изменение качества звука и громкости во время воспроизведения. Найти устранить причины, поискать лучшие решения для качественного воспроизведения аудио-дорожки в видео и для мобильного интернета».
@@ -12402,7 +12408,7 @@ Stage Summary:
 17. VideoPipActivity.kt:254-257 registerReceiver — на API 31-32 (Android 12/12L) использует `registerReceiver(pipReceiver, filter)` без `RECEIVER_NOT_EXPORTED`. Только API 33+ ветка ставит флаг. Внешние приложения могут отправлять ACTION_TOGGLE/ACTION_CLOSE broadcast и управлять PiP-плеером (хотя action-имена package-private,Exposed receiver всё равно позволяет).
 
 НИЗКИЕ (4):
-18. VkSigner.kt:46 + build.gradle.kts:64 — `VK_CLIENT_SECRET = "hHbZxrka2uZ6jB1inYsH"` (официальный VK Android client_secret, client_id=2274003). Секрет сам по себе полу-публичный (извлекается из манифеста VK APK), но публикация в открытом репо + BuildConfig делает имперсонификацию тривиальной. Это сознательный выбор мода, но для аудит-отчёта: риски отсутствия rate-limiting на VK-сервере и потенциальная блокировка client_id VK'ом.
+18. VkSigner.kt:46 + build.gradle.kts:64 — `VK_CLIENT_SECRET = "hHbZ...MASKED...nYsH"` (официальный VK Android client_secret, client_id=2274003). Секрет сам по себе полу-публичный (извлекается из манифеста VK APK), но публикация в открытом репо + BuildConfig делает имперсонификацию тривиальной. Это сознательный выбор мода, но для аудит-отчёта: риски отсутствия rate-limiting на VK-сервере и потенциальная блокировка client_id VK'ом.
 19. MusicDownloadService.kt:179,234 + VideoDownloadService.kt:61 — используют 2-arg `startForeground(id, notification)`. На Android 14+ (API 34+) для `foregroundServiceType="dataSync"` рекомендуется `ServiceCompat.startForeground(this, id, notif, FOREGROUND_SERVICE_TYPE_DATA_SYNC)`. Manifest-тип работает как fallback, но deprecated и поведение может измениться. LongPollKeepAliveService.kt правильно использует ServiceCompat.startForeground — паттерн нужно распространить.
 20. VkCookieJar.kt:79 loadForRequest — значения cookies из CookieManager.getCookie() НЕ санитизируются перед передачей в Cookie.Builder. Значение с `;`, `,` или непечатыми char'ами бросит IllegalArgumentException в Builder → outer try-catch возвращает emptyList() → весь запрос уходит БЕЗ cookies → антифрод-проверка VK падает (401 AUTH_LOGIN). Один битый cookie убивает все cookies.
 
@@ -12788,7 +12794,7 @@ Task: закрыть P4.1b (Story/Clip download сервисы) + P4.3 (доку
 // В оба файла добавлен private fun startForegroundCompat(id, notification) — копия из MusicDownloadService.kt:359-364 (образец P4.1): type = if (SDK_INT >= UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0; ServiceCompat.startForeground(this, id, notification, type).
 // Импорты добавлены: android.content.pm.ServiceInfo, androidx.core.app.ServiceCompat.
 // foregroundServiceType=DATA_SYNC совпадает с AndroidManifest.xml:415 (StoryVideo) и :426 (Clip). minSdk=24 — ServiceCompat диспатчит корректно (2-arg <29, 3-arg 29-33, required 3-arg 34+). Условная обёртка if(SDK_INT>=Q) НЕ нужна (ServiceCompat абстрагирует).
-// P4.3 VkSigner.kt:46 — добавлен line-comment (19 строк) над const val APP_SECRET = "hHbZxrka2uZ6jB1inYsH" с документацией рисков публикации hardcoded VK_CLIENT_SECRET в открытом репо:
+// P4.3 VkSigner.kt:46 — добавлен line-comment (19 строк) над const val APP_SECRET = "hHbZ...MASKED...nYsH" с документацией рисков публикации hardcoded VK_CLIENT_SECRET в открытом репо:
 //   - Риск 1: VK может заблокировать client_id=2274003 при злоупотреблении (массовый спам/злоупотребление sig-методами). Блокировка client_id сломает sig= для всех пользователей мода.
 //   - Риск 2: Имперсонификация — любой может использовать client_id+secret для oauth.vk.com/access_token запросов от имени "VK Android app".
 //   - Риск 3: Rate-limit — VK может ввести более жёсткий rate-limit для client_id=2274003 при подозрительной активности.
