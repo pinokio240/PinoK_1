@@ -1,3 +1,17 @@
+## 2026-12-18 — #FORCE-REFRESH-KEYS-UI: кнопка обновления ключей приведена к общему стилю настроек
+
+**Симптом пользователя**: «я же просил КНОПКУ, а не пойми что, посмотри как оформляются другие подобные места» — действие force-refresh из #FORCE-REFRESH-KEYS (2026-12-16) выглядело самодельной карточкой, а не как остальные интерактивные пункты настроек.
+
+**Канонический паттерн** (инвентаризация SettingsScreen.kt): все action-строки в других вкладках оформлены одинаково — «Сменить PIN-код» (SecurityTab:4537), «Оптимизация батареи» (MusicTab:2976), «Настройки приватности VK» (PrivacyTab:4352): `Card(fillMaxWidth().clickable {…})` → `Row(fillMaxWidth().padding(16.dp), CenterVertically)` → leading `Icon(Icons.Outlined.*, tint = primary)` → `Spacer(Modifier.size(16.dp))` → `Column(weight(1f)) { Text(title, bodyLarge, FontWeight.Medium); Text(subtitle, bodySmall, onSurfaceVariant) }` → trailing `Icon(KeyboardArrowRight, onSurfaceVariant)`. Никакого `Arrangement.SpaceBetween`, явного цвета заголовка или кастомных размеров иконок.
+
+**Что было не так у прежней реализации**: (1) нет leading-иконки; (2) нет `Spacer(16.dp)`; (3) заголовок без `FontWeight.Medium`, но с явным `color = onSurface`; (4) `horizontalArrangement = SpaceBetween` вместо weight-колонки — всё вместе давало «не пойми что» вместо узнаваемой кнопки-строки.
+
+**Правки (минимальные, только visual/structural)**:
+- **#FORCE-REFRESH-KEYS-UI SettingsScreen (DevTab, секция «Ключи доступа»)**: действие переоформлено через тот же канонический Card action-row паттерн, что у соседних пунктов настроек — добавлены leading `Icon(Icons.Outlined.Refresh, tint = primary)` (импорт уже был в файле) + `Spacer(16.dp)`, заголовку добавлен `fontWeight = FontWeight.Medium` (явный цвет убран), из Row убран `SpaceBetween`. Функционал БЕЗ изменений: click → confirm AlertDialog («Обновить ключи авторизации?» / «Обновить» / «Отмена») → `scope.launch { app.exchangeAuthRepository.forceRefreshAuthKeys() }` (ровно 1 call-site в UI) → Toast.LENGTH_LONG с результатом; inline-спиннер `CircularProgressIndicator(24.dp, strokeWidth 2.dp)` остался в canonical trailing-позиции (на месте шеврона) во время refresh, `clickable(enabled = !refreshing)` блокирует повторный клик. Секция-заголовок «Ключи доступа» осталась через `SectionHeader` (тот же паттерн, что у всех заголовков DevTab).
+
+**Static checks**: check-nested-comments.py CLEAN (250 files); brace/paren balance vs HEAD симметрична ({ +1/+1, ( +12/+12); check-secrets.py — 2 pre-existing hits в worklog.md (исторические, не мои), новых нет.
+
+
 ## 2026-12-17 — #VIDEO-QUALITY-SPEED: запрет adaptive quality + speed handoff + cache research
 
 **Симптомы пользователя (5 вопросов)**:

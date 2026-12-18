@@ -767,6 +767,12 @@ private fun DevTab(
                     },
                 )
             }
+            // #FORCE-REFRESH-KEYS-UI (2026-12-18) кнопка приведена к общему стилю
+            // пунктов настроек — тот же паттерн, что у «Сменить PIN-код» (SecurityTab),
+            // «Оптимизация батареи» (MusicTab) и «Настройки приватности VK» (PrivacyTab):
+            // Card(clickable) → Row(padding 16.dp) → Icon(primary) → Spacer(16.dp) →
+            // Column(weight) { title bodyLarge + FontWeight.Medium; subtitle bodySmall
+            // onSurfaceVariant } → trailing chevron / spinner.
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -775,13 +781,18 @@ private fun DevTab(
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    Icon(
+                        Icons.Outlined.Refresh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.size(16.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "Обновление ключей авторизации принудительно (в ручную)",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Medium,
                         )
                         Text(
                             "Принудительно обновляет все обновляемые ключи доступа " +
