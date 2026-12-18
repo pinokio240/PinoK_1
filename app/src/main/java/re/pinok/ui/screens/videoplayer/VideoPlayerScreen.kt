@@ -372,7 +372,7 @@ internal fun pinVideoTrackNonAdaptive(player: ExoPlayer, tracks: Tracks, preferr
         .setOverrideForType(override)
         .build()
     player.trackSelectionParameters = params
-    AppLog.i("NO-ADAPTIVE-QUALITY", "video track pinned (idx=$bestIndex, h=${bestGroup?.getFormat(bestIndex)?.height ?: '?'}, prefH=$preferredHeight)")
+    AppLog.i("NO-ADAPTIVE-QUALITY", "video track pinned (idx=$bestIndex, h=${bestGroup.getFormat(bestIndex)?.height ?: '?'}, prefH=$preferredHeight)")
 }
 
 // #NO-ADAPTIVE-AUDIO (2026-12-18): пин ОДНОЙ аудио-дорожки — highest bitrate.
@@ -426,7 +426,7 @@ internal fun pinAudioTrackNonAdaptive(player: ExoPlayer, tracks: Tracks) {
     player.trackSelectionParameters = params
     AppLog.i(
         "NO-ADAPTIVE-AUDIO",
-        "audio track pinned (idx=$bestIndex, lang=${bestGroup?.getFormat(bestIndex)?.language ?: '?'}, br=${bestGroup?.getFormat(bestIndex)?.bitrate ?: 0})"
+        "audio track pinned (idx=$bestIndex, lang=${bestGroup.getFormat(bestIndex)?.language ?: '?'}, br=${bestGroup.getFormat(bestIndex)?.bitrate ?: 0})"
     )
 }
 
