@@ -1,3 +1,8 @@
+## 2026-12-20 00:19 MSK #WARN-FIX
+- PlayerService.kt:399 — 'Condition is always true': убран дублирующий localFile != null из условия — useLocal уже = localFile != null && exists(); внутри if smart-cast по flow-анализу (компилятор сам доказал импликацию)
+- SettingsScreen.kt:9422 — Icons.Default.Send deprecated → Icons.AutoMirrored.Filled.Send (+import automirrored.filled.Send)
+- VideoPlayerScreen.kt:375/429 — лишние safe-call на не-null Format: '?.' → '.'; elvis на height/bitrate (int, всегда не-null — elvis был мёртвым кодом) удалены во избежание новых 'always left operand'; elvis на language (String?, nullable) сохранён
+- Проверки: nested-comments/secrets CLEAN, баланс {}/() дельта 0/0, diff — 3 файла, только строки предупреждений
 ## 2026-12-20 00:05 MSK #COMPILE-FIX2
 - PlayerService.kt:375 — убран '?' из возвращаемого типа onPlaybackResumption: override обязан быть не-nullable (ListenableFuture<MediaItemsWithStartPosition>); все return-пути уже не-null (failedResumptionFuture/immediateFuture)
 - ChatDetailScreen.kt:441 — ContentResolver.checkUriPermission не резолвится в SDK-стабах; uriReadable переключён на Context.checkUriPermission (API 1+), вызовы uriReadable(app.contentResolver,...) → uriReadable(app,...) — SovaApp : Application есть Context, логика без изменений

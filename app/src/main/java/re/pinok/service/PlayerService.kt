@@ -396,7 +396,7 @@ class PlayerService : MediaSessionService() {
             val localFile = if (trackId != null) TrackDownloadManager.getLocalFile(trackId) else null
             val useLocal = localFile != null && localFile.exists()
             val uri: android.net.Uri
-            if (useLocal && localFile != null) {
+            if (useLocal) {
                 // MIME-логика копирует PlayerConnection.toMediaItem (без явного
                 // MIME ExoPlayer парсит .ts как MP3 → PARSING_CONTAINER_UNSUPPORTED).
                 mime = when (localFile.extension.lowercase()) {
