@@ -222,6 +222,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -237,10 +240,15 @@ import androidx.compose.ui.focus.focusRequester
 import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import re.pinok.ChatDraft
+import re.pinok.ChatDrafts
+import re.pinok.DraftFile
 import re.pinok.SovaApp
 import re.pinok.data.model.Attachment
 import re.pinok.data.model.GiftItem
@@ -1023,6 +1031,98 @@ fun ChatDetailScreen(
     // полем ввода + doSend() отправляет всё одним messages.send (как фото/файлы).
     // Структура 1:1 с CreatePostDialog.VkAttachPreview (att + label + thumb).
     var vkAttachments by remember { mutableStateOf<List<VkAttachPreview>>(emptyList()) }
+    // #DRAFTS (2026-12-19): черновики диалогов. Пользователь набрал текст или
+    // прикрепил файлы и вышел из диалога (или процесс умер) — при возврате всё
+    // восстанавливается. Хранение: ChatDrafts (DataStore+Gson) до отправки или
+    // ручного уничтожения (кнопка «Уничтожить черновик» у поля ввода).
+    var draftRestored by remember(peerId) { mutableStateOf(false) }
+
+    // #DRAFTS (2026-12-19): снимок текущего состояния композера. Читает
+    // АКТУАЛЬНЫЕ значения state в момент вызова (делегаты mutableStateOf).
+    fun currentDraft(): ChatDraft = ChatDraft(
+        text = inputText,
+        photos = pendingPhotos.map { it.uri.toString() },
+        files = pendingFiles.map { f ->
+            DraftFile(
+                uri = f.uri.toString(),
+                displayName = f.displayName,
+                sizeBytes = f.sizeBytes,
+                mime = f.mime ?: "",
+                isVideo = f.isVideo,
+            )
+        },
+        vkAttachments = vkAttachments.map { it.att },
+        updatedAt = System.currentTimeMillis(),
+    )
+
+    // #DRAFTS (2026-12-19): одноразовое восстановление черновика при входе в
+    // диалог — ТОЛЬКО если пользователь ещё ничего не ввёл (поле пусто и все
+    // списки вложений пусты), иначе пропуск — не затирать свежий ввод.
+    // URI перепроверяются через ContentResolver.canRead: гранты на файлы могут
+    // умереть после перезагрузки устройства — такие вложения отбрасываются.
+    LaunchedEffect(peerId) {
+        if (draftRestored) return@LaunchedEffect
+        draftRestored = true
+        if (inputText.isNotEmpty() || pendingPhotos.isNotEmpty() ||
+            pendingFiles.isNotEmpty() || vkAttachments.isNotEmpty()) return@LaunchedEffect
+        val draft = ChatDrafts.loadDraft(peerId) ?: return@LaunchedEffect
+        if (draft.text.isBlank() && draft.photos.isEmpty() && draft.files.isEmpty() &&
+            draft.vkAttachments.isEmpty()) return@LaunchedEffect
+        inputText = draft.text
+        pendingPhotos = draft.photos.mapNotNull { s ->
+            val uri = Uri.parse(s)
+            if (app.contentResolver.canRead(uri)) PendingPhoto(nextPendingPhotoId(), uri) else null
+        }
+        pendingFiles = draft.files.mapNotNull { f ->
+            val uri = Uri.parse(f.uri)
+            if (!app.contentResolver.canRead(uri)) return@mapNotNull null
+            PendingFileAttachment(
+                id = nextPendingFileId(),
+                uri = uri,
+                displayName = f.displayName,
+                sizeBytes = f.sizeBytes,
+                mime = f.mime.ifEmpty { null },
+                isImage = f.mime.startsWith("image/") && !f.isVideo,
+                isVideo = f.isVideo,
+                thumbPath = null,
+                progress = 0f,
+                durationSec = 0L,
+            )
+        }
+        vkAttachments = draft.vkAttachments.map { att ->
+            VkAttachPreview(
+                att = att,
+                label = when {
+                    att.startsWith("photo") -> "Фото"
+                    att.startsWith("video") -> "Видео"
+                    att.startsWith("audio") -> "Аудио"
+                    att.startsWith("doc") -> "Документ"
+                    else -> "Вложение"
+                },
+            )
+        }
+        AppLog.d("ChatDetailScreen", "#DRAFTS: черновик восстановлен peer=$peerId text=${draft.text.length}ch photos=${pendingPhotos.size} files=${pendingFiles.size} vk=${vkAttachments.size}")
+    }
+
+    // #DRAFTS (2026-12-19): автосохранение с дебаунсом 800мс при вводе текста.
+    // Ждём завершения восстановления (draftRestored), затем на каждый выпуск
+    // snapshotFlow — снимок состояния: пустой снимок = уничтожение записи
+    // (после успешной отправки / ручной очистки), иначе сохранение (с PRUNE).
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    LaunchedEffect(peerId) {
+        snapshotFlow { draftRestored }.first { it }
+        snapshotFlow { inputText }
+            .debounce(800)
+            .collect {
+                val d = currentDraft()
+                if (d.text.isBlank() && d.photos.isEmpty() && d.files.isEmpty() &&
+                    d.vkAttachments.isEmpty()) {
+                    ChatDrafts.removeDraft(peerId)
+                } else {
+                    ChatDrafts.saveDraft(peerId, d)
+                }
+            }
+    }
     // Sprint 3 #12: голосовые сообщения — запись.
     var isRecording by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
@@ -2013,6 +2113,18 @@ fun ChatDetailScreen(
     // Очистка записи при выходе с экрана.
     DisposableEffect(Unit) {
         onDispose {
+            // #DRAFTS (2026-12-19): сохранить черновик при уходе с экрана.
+            // app.appScope (keepAliveScope), а не composition scope: scope чата
+            // может быть уже отменён — запись в DataStore должна завершиться.
+            app.appScope.launch {
+                val d = currentDraft()
+                if (d.text.isBlank() && d.photos.isEmpty() && d.files.isEmpty() &&
+                    d.vkAttachments.isEmpty()) {
+                    ChatDrafts.removeDraft(peerId)
+                } else {
+                    ChatDrafts.saveDraft(peerId, d)
+                }
+            }
             if (VoiceRecorder.isRecording()) VoiceRecorder.cancelRecording()
             // Fix #118: reset() перед release() + сброс listeners, иначе
             // "mediaplayer went away with unhandled events" (logcat 18:26:16).
@@ -2026,6 +2138,28 @@ fun ChatDetailScreen(
             // Fix #120: освободить единый voice-плеер, иначе продолжит играть фоном.
             voicePlaybackController.dispose()
         }
+    }
+
+    // #DRAFTS (2026-12-19): сохранение черновика при ON_STOP (процесс могут убить,
+    // пока чат в фоне). Отдельный DisposableEffect — существующую логику очистки
+    // записи/плееров выше не трогаем. scope жив (композиция не уничтожена).
+    DisposableEffect(LocalLifecycleOwner.current) {
+        val owner = LocalLifecycleOwner.current
+        val draftStopObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                scope.launch {
+                    val d = currentDraft()
+                    if (d.text.isBlank() && d.photos.isEmpty() && d.files.isEmpty() &&
+                        d.vkAttachments.isEmpty()) {
+                        ChatDrafts.removeDraft(peerId)
+                    } else {
+                        ChatDrafts.saveDraft(peerId, d)
+                    }
+                }
+            }
+        }
+        owner.lifecycle.addObserver(draftStopObserver)
+        onDispose { owner.lifecycle.removeObserver(draftStopObserver) }
     }
 
     // Реакция на сообщение.
@@ -3082,6 +3216,8 @@ fun ChatDetailScreen(
                             peerId, message = "", attachment = docAtt, replyCmid = replyCmid)
                         if (msgId > 0) {
                             replyingTo = null
+                            // #DRAFTS (2026-12-19): успешная отправка — черновик уничтожен.
+                            ChatDrafts.removeDraft(peerId)
                             AppLog.i("ChatDetailScreen", "#TXT-OVERSIZE-DOC: sent as doc $docAtt (${savedText.length} chars)")
                         } else {
                             AppLog.e("ChatDetailScreen", "#TXT-OVERSIZE-DOC: messages.send with doc failed")
@@ -3323,6 +3459,15 @@ fun ChatDetailScreen(
                                 Toast.makeText(ctx, errorText, Toast.LENGTH_SHORT).show()
                                 AppLog.w("ChatDetailScreen", "#ATTACH-FILE-RESTORE: partial success — ${failedPhotos.size} photos, ${failedFiles.size} files, ${restoredAll.size} limit-restored")
                             }
+                            // #DRAFTS (2026-12-19): полный успех — черновик уничтожен;
+                            // при частичном (неуспешные/лимитные вложения возвращены
+                            // в pending выше) — пересохраняем черновик с остатком.
+                            if (failedPhotos.isEmpty() && failedFiles.isEmpty() &&
+                                limitRestoredPhotos.isEmpty() && limitRestoredFiles.isEmpty()) {
+                                ChatDrafts.removeDraft(peerId)
+                            } else {
+                                ChatDrafts.saveDraft(peerId, currentDraft())
+                            }
                         } else {
                             AppLog.w("ChatDetailScreen", "batch send failed (msgId=$msgId)")
                             errorText = "Не удалось отправить вложения"
@@ -3460,6 +3605,8 @@ fun ChatDetailScreen(
                 val id = app.apiClient.messagesSend(peerId, text, replyCmid = replyCmid)
                 if (id > 0) {
                     replyingTo = null  // сбрасываем reply после отправки
+                    // #DRAFTS (2026-12-19): успешная отправка — черновик уничтожен.
+                    ChatDrafts.removeDraft(peerId)
                 } else {
                     // Fix #233 (P1-5): откатываем optimistic message при ошибке.
                     // Раньше баббл с id=-curTime оставался в списке навсегда —
@@ -4931,6 +5078,28 @@ fun ChatDetailScreen(
                                 .fillMaxWidth()
                                 .background(MaterialTheme.colorScheme.surface),
                         )
+                    }
+                    // #DRAFTS (2026-12-19): ручное уничтожение черновика — стирает
+                    // текст и вложения + удаляет запись из DataStore. Видна только
+                    // когда черновик непуст (есть текст или вложения).
+                    if (inputText.isNotBlank() || pendingPhotos.isNotEmpty() ||
+                        pendingFiles.isNotEmpty() || vkAttachments.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                scope.launch { ChatDrafts.removeDraft(peerId) }
+                                inputText = ""
+                                pendingPhotos = emptyList()
+                                pendingFiles = emptyList()
+                                vkAttachments = emptyList()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "Уничтожить черновик",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier
