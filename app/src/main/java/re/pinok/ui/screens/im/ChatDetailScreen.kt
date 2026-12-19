@@ -3621,10 +3621,16 @@ fun ChatDetailScreen(
                     // отклонения. Для peer>0 (приватность юзера) текст не трогаем.
                     val sendErrCode = app.apiClient.lastApiErrorCode
                     val isChannelWriteDeny = peerId < 0 && (sendErrCode == 901 || sendErrCode == 902)
-                    errorText = if (isChannelWriteDeny) {
-                        "Писать в этот канал нельзя (вы не админ)"
-                    } else {
-                        "Не удалось отправить сообщение"
+                    // #SEND-FIX (2026-12-19): честные ошибки вместо generic-текста.
+                    // Код VK != 0 → показываем текст ошибки VK (lastApiError читается тем же
+                    // публичным механизмом, что lastApiErrorCode выше). Код 0 → различаем
+                    // «нет сети» (публичный isOffline()) и транспортный сбой. Спец-ветки
+                    // 901/902 (deny канала) сохранены первыми; Toast/rollback ниже не тронуты.
+                    errorText = when {
+                        isChannelWriteDeny -> "Писать в этот канал нельзя (вы не админ)"
+                        sendErrCode != 0 -> "Не удалось отправить сообщение: ${app.apiClient.lastApiError}"
+                        app.apiClient.isOffline() -> "Нет подключения к интернету — текст сохранён в черновик"
+                        else -> "Ошибка сети — попробуйте ещё раз (текст сохранён в черновик)"
                     }
                     // #IM-CHANNEL-FIX (56-b-3): в wall-режиме errorText не рендерится
                     // (контент = wall-лента) — дублируем честный текст Toast'ом,

@@ -154,7 +154,9 @@ class VKApiClient(
     /** #NOTIF-NFDCAT: last_viewed из последнего notifications.getRedesign (0, если нет). */
     fun lastNotifViewedAt(): Long = lastNotifViewedAt
 
-    private val randomIdCounter = java.util.concurrent.atomic.AtomicLong(0)
+    // #SEND-FIX (2026-12-19): seed из epoch-секунд: counter после рестарта продолжает
+    // расти — нет коллизий random_id с прошлым процессом (дедуп VK — 1 час, int32 до 2038).
+    private val randomIdCounter = java.util.concurrent.atomic.AtomicLong((System.currentTimeMillis() / 1000L) and 0x7FFFFFFFL)
 
     /** Fix #222: офлайн-кеш картинок стикеров.
      *  Когда стикер отображается в пикере (AsyncImage грузит PNG), мы параллельно
@@ -6889,7 +6891,19 @@ class VKApiClient(
         // gateway использует stale токен → messages.send fails → optimistic
         // message не заменяется → edit на optimistic → cmid not int32.
         // Web gateway всегда использует актуальный vk1.a.* токен.
-        val json = call("messages.send", args, forceWebGateway = true) ?: run {
+        // #SEND-FIX (2026-12-19): transport-ретрай ×1 (delay 800мс) при сетевом сбое —
+        // call()==null и lastApiErrorCode==0 (исключение до клиента, НЕ ошибка VK: call()
+        // сбрасывает код в 0 на старте). Раньше null сразу давал -1 → сообщение
+        // «пропадало» с generic-ошибкой в UI. Ошибка VK (код != 0) и повторный сбой
+        // не ретраятся; существующие ветки (offline→-1, err 5/14/17, forceWebGateway)
+        // и парсинг ниже не тронуты.
+        var json: JsonObject? = null
+        for (attempt in 0..1) {
+            json = call("messages.send", args, forceWebGateway = true)
+            if (json != null || lastApiErrorCode != 0) break
+            if (attempt == 0) delay(800)
+        }
+        if (json == null) {
             AppLog.w("VKApiClient", "messagesSend: call()=null err=${lastApiError} replyCmid=$replyCmid")
             return -1L
         }
@@ -15983,7 +15997,9 @@ class VKApiClient(
             // control". Оба возвращаются в теле (HTTP 200) и НЕ обрабатывались раньше —
             // сразу падали в lastApiError. Теперь: если attempt==0 — ждём backoff и
             // делаем второй запрос (attempt==1). Пауза по статье relaya: 6 → ~1с, 9 → ~5с.
-            if ((code == 6 || code == 9) && attempt == 0) {
+            // #SEND-FIX (2026-12-19): код 10 (internal database error — транзиентный
+            // сбой на стороне VK) добавлен к flood-ретраю — тот же backoff-механизм.
+            if ((code == 6 || code == 9 || code == 10) && attempt == 0) {
                 val backoffMs = if (code == 9) 5_000L else 1_000L
                 AppLog.w("VKApiClient", "API error $code ($msg) on $method — rate limit/flood control, waiting ${backoffMs}ms and retrying (attempt 2/2)")
                 kotlinx.coroutines.delay(backoffMs)
