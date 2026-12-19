@@ -434,10 +434,11 @@ data class AttachmentSelectionState(
 )
 val LocalAttachmentSelection = staticCompositionLocalOf<AttachmentSelectionState?> { null }
 
-// #COMPILE-FIX: ContentResolver.canRead в SDK нет — читаемость URI проверяется
-// через checkUriPermission (transient-гранты могут умереть после перезагрузки);
-// исключения (SecurityException) трактуем как «не читается».
-private fun uriReadable(c: android.content.ContentResolver, uri: Uri): Boolean = runCatching {
+// #COMPILE-FIX: ContentResolver.canRead и ContentResolver.checkUriPermission в
+// SDK-стабах проекта НЕ резолвятся — читаемость URI проверяется через
+// Context.checkUriPermission (есть с API 1); transient-гранты могут умереть
+// после перезагрузки, исключения трактуем как «не читается».
+private fun uriReadable(c: Context, uri: Uri): Boolean = runCatching {
     c.checkUriPermission(
         uri,
         android.os.Process.myPid(),
@@ -1084,11 +1085,11 @@ fun ChatDetailScreen(
         inputText = draft.text
         pendingPhotos = draft.photos.mapNotNull { s ->
             val uri = Uri.parse(s)
-            if (uriReadable(app.contentResolver, uri)) PendingPhoto(nextPendingPhotoId(), uri) else null
+            if (uriReadable(app, uri)) PendingPhoto(nextPendingPhotoId(), uri) else null
         }
         pendingFiles = draft.files.mapNotNull { f ->
             val uri = Uri.parse(f.uri)
-            if (!uriReadable(app.contentResolver, uri)) return@mapNotNull null
+            if (!uriReadable(app, uri)) return@mapNotNull null
             PendingFileAttachment(
                 id = nextPendingFileId(),
                 uri = uri,

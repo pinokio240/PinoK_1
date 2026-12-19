@@ -1,3 +1,7 @@
+## 2026-12-20 00:05 MSK #COMPILE-FIX2
+- PlayerService.kt:375 — убран '?' из возвращаемого типа onPlaybackResumption: override обязан быть не-nullable (ListenableFuture<MediaItemsWithStartPosition>); все return-пути уже не-null (failedResumptionFuture/immediateFuture)
+- ChatDetailScreen.kt:441 — ContentResolver.checkUriPermission не резолвится в SDK-стабах; uriReadable переключён на Context.checkUriPermission (API 1+), вызовы uriReadable(app.contentResolver,...) → uriReadable(app,...) — SovaApp : Application есть Context, логика без изменений
+- Проверки: nested-comments/secrets CLEAN, баланс {}/() дельта 0/0, diff — 2 файла, только указанные компилятором места
 ## 2026-12-19 23:59 MSK #COMPILE-FIX
 
 - ChatDrafts.parseMap: явные типы (устранён inference K/V/T в elvis-цепочке)

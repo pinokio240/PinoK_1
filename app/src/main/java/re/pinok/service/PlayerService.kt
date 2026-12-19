@@ -372,7 +372,7 @@ class PlayerService : MediaSessionService() {
         override fun onPlaybackResumption(
             session: MediaSession,
             controller: MediaSession.ControllerInfo
-        ): ListenableFuture<MediaItemsWithStartPosition>? {
+        ): ListenableFuture<MediaItemsWithStartPosition> {
             AppLog.i("PlayerService", "onPlaybackResumption: rebuilding last track from SovaPrefs (#AUDIO-BG)")
             val prefs = try {
                 re.pinok.SovaApp.get().prefs
