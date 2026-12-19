@@ -10,6 +10,9 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -17,6 +20,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
+import androidx.media3.session.MediaItemsWithStartPosition
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -337,6 +341,97 @@ class PlayerService : MediaSessionService() {
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
         }
+
+        /**
+         * #AUDIO-BG (2026-12-19): восстановление воспроизведения после смерти
+         * процесса (тап по уведомлению / медиакнопка гарнитуры). ВАЖНО: это
+         * override метода MediaSession.Callback, а НЕ MediaSessionService —
+         * в Media3 1.x onPlaybackResumption существует только на Callback
+         * (источник: developer.android.com/reference/androidx/media3/session/
+         * MediaSession.Callback#onPlaybackResumption). Media3 вызывает его,
+         * когда контроллер просит play/prepare, а у плеера нет очереди
+         * (типично: сервис пересоздан после kill, очередь пуста).
+         *
+         * Источник данных — SovaPrefs «последний аудиотрек» (пишут
+         * [persistLastTrack]/[persistLastPosition] из Listener'а плеера).
+         * Сборка MediaItem повторяет упрощённую логику
+         * PlayerConnection.Track.toMediaItem:
+         *  1. скачанный трек — локальный файл TrackDownloadManager.getLocalFile
+         *     (стабилен, валидность проверяет сам getLocalFile);
+         *  2. иначе — сохранённый playback URI (audio_last_source).
+         * ОГРАНИЧЕНИЕ (честно): VK HLS URL временный — через часы/дни истечёт,
+         * тогда ExoPlayer выдаст ошибку воспроизведения; полная починка
+         * требует re-запроса audio.get в PlayerConnection — за рамками
+         * минимального фикса.
+         * Если записи нет/URI непригоден — возвращаем failed future: это
+         * задокументированный дефолт Media3 — открыть приложение (эквивалент
+         * return null). Пустой список в MediaItemsWithStartPosition НЕ
+         * валиден (фреймворк читает items[startIndex]), потому пустой
+         * immediate future возвращать нельзя.
+         */
+        override fun onPlaybackResumption(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): ListenableFuture<MediaItemsWithStartPosition>? {
+            AppLog.i("PlayerService", "onPlaybackResumption: rebuilding last track from SovaPrefs (#AUDIO-BG)")
+            val prefs = try {
+                re.pinok.SovaApp.get().prefs
+            } catch (e: Exception) {
+                AppLog.w("PlayerService", "onPlaybackResumption: no app/prefs: ${e.message}")
+                return failedResumptionFuture("no app prefs")
+            }
+            val last = try {
+                // runBlocking — коллбек не suspend; паттерн уже используется в
+                // onTaskRemoved (короткая операция, DataStore in-memory cache).
+                kotlinx.coroutines.runBlocking { prefs.audioLastTrack() }
+            } catch (e: Exception) {
+                AppLog.w("PlayerService", "onPlaybackResumption: prefs read failed: ${e.message}")
+                return failedResumptionFuture("prefs read failed")
+            }
+            if (last == null || last.mediaId.isBlank()) {
+                return failedResumptionFuture("no saved last track")
+            }
+            var mime: String? = null
+            val trackId = last.mediaId.toLongOrNull()
+            val localFile = if (trackId != null) TrackDownloadManager.getLocalFile(trackId) else null
+            val useLocal = localFile != null && localFile.exists()
+            val uri: android.net.Uri
+            if (useLocal && localFile != null) {
+                // MIME-логика копирует PlayerConnection.toMediaItem (без явного
+                // MIME ExoPlayer парсит .ts как MP3 → PARSING_CONTAINER_UNSUPPORTED).
+                mime = when (localFile.extension.lowercase()) {
+                    "m4a" -> MimeTypes.AUDIO_MP4
+                    "ts" -> MimeTypes.VIDEO_MP2T
+                    "mp3" -> MimeTypes.AUDIO_MPEG
+                    else -> null
+                }
+                uri = android.net.Uri.fromFile(localFile)
+            } else {
+                val src = last.source
+                val savedFile = if (src.startsWith("file:")) java.io.File(android.net.Uri.parse(src).path ?: "/") else null
+                if (src.isBlank() || (savedFile != null && !savedFile.exists())) {
+                    return failedResumptionFuture("no usable source uri")
+                }
+                if (src.contains("m3u8", ignoreCase = true) || src.contains("vkuseraudio.net")) {
+                    mime = MimeTypes.APPLICATION_M3U8
+                }
+                uri = android.net.Uri.parse(src)
+            }
+            val item = MediaItem.Builder()
+                .setMediaId(last.mediaId)
+                .setUri(uri)
+                .also { b -> mime?.let { b.setMimeType(it) } }
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(last.title)
+                        .setArtist(last.artist)
+                        .build()
+                )
+                .build()
+            val startPos = if (last.positionMs > 0) last.positionMs else 0L
+            AppLog.i("PlayerService", "onPlaybackResumption: track=${last.mediaId} pos=${startPos}ms local=$useLocal")
+            return Futures.immediateFuture(MediaItemsWithStartPosition(listOf(item), 0, startPos))
+        }
     }
 
     override fun onCreate() {
@@ -431,6 +526,22 @@ class PlayerService : MediaSessionService() {
                     EqualizerHelper.attachOnce(audioSessionId)
                     applyReverbAuxBinding()
                     AppLog.i("PlayerService", "Equalizer attached to sessionId=$audioSessionId (onAudioSessionIdChanged)")
+                }
+            }
+
+            // #AUDIO-BG (2026-12-19): персистентность «последнего трека» для
+            // onPlaybackResumption (восстановление по уведомлению/медиакнопке
+            // после убийства процесса). Смена трека — пишем id/название/
+            // исполнителя/источник (playback URI) + стартовую позицию; пауза/
+            // остановка (isPlaying=false) — обновляем только позицию.
+            // Дописано в СУЩЕСТВУЮЩИЙ Listener — новые не создавались.
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                persistLastTrack(mediaItem, player)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) {
+                    persistLastPosition(player)
                 }
             }
         })
@@ -557,6 +668,74 @@ class PlayerService : MediaSessionService() {
         }
     }
 
+    /**
+     * #AUDIO-BG (2026-12-19): персистентность «последнего трека» для
+     * onPlaybackResumption (см. sessionCallback). Вызывается из СУЩЕСТВУЮЩЕГО
+     * Player.Listener'а в [onCreate] при onMediaItemTransition. Пишем в
+     * SovaPrefs (существующий паттерн доступа re.pinok.SovaApp.get().prefs,
+     * запись атомарна — SovaPrefs.setAudioLastTrack): mediaId (= Track.id),
+     * title/artist (MediaMetadata, поставляемые PlayerConnection.toMediaItem),
+     * source — playback URI локальной конфигурации MediaItem (локальный файл
+     * или VK HLS URL). Этого достаточно для повторной сборки item без
+     * re-запроса audio.get. Позиция при переходе — старт нового трека.
+     */
+    private fun persistLastTrack(mediaItem: MediaItem?, player: Player) {
+        val mi = mediaItem ?: return
+        val uri = mi.localConfiguration?.uri?.toString() ?: ""
+        val title = mi.mediaMetadata.title?.toString() ?: ""
+        val artist = mi.mediaMetadata.artist?.toString() ?: ""
+        val posMs = player.currentPosition
+        serviceScope.launch {
+            try {
+                re.pinok.SovaApp.get().prefs.setAudioLastTrack(
+                    mediaId = mi.mediaId,
+                    title = title,
+                    artist = artist,
+                    source = uri,
+                    positionMs = posMs,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            } catch (e: Exception) {
+                AppLog.w("PlayerService", "persistLastTrack failed: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * #AUDIO-BG (2026-12-19): обновление позиции последнего трека при паузе/
+     * остановке (onIsPlayingChanged false). STATE_ENDED пропускаем: в конце
+     * последнего трека позиция = длительность — восстановление с неё
+     * бессмысленно (мгновенный EOF); при переходе на следующий трек запись
+     * перезапишется через [persistLastTrack].
+     */
+    private fun persistLastPosition(player: Player) {
+        if (player.playbackState == Player.STATE_ENDED) return
+        val posMs = player.currentPosition
+        serviceScope.launch {
+            try {
+                re.pinok.SovaApp.get().prefs.setAudioLastPosition(
+                    positionMs = posMs,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            } catch (e: Exception) {
+                AppLog.w("PlayerService", "persistLastPosition failed: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * #AUDIO-BG (2026-12-19): fallback onPlaybackResumption — failed future.
+     * Дефолт Media3 при failed future / null: открыть session activity
+     * приложения (пользователь сам выбирает что слушать). Пустой список
+     * MediaItemsWithStartPosition невалиден — потому failed future, не пустой.
+     */
+    private fun failedResumptionFuture(reason: String): ListenableFuture<MediaItemsWithStartPosition> {
+        AppLog.w("PlayerService", "onPlaybackResumption: fallback to default (open app): $reason")
+        return Futures.immediateFailedFuture(
+            IllegalStateException("playback resumption unavailable: $reason")
+        )
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -572,8 +751,25 @@ class PlayerService : MediaSessionService() {
                 re.pinok.SovaApp.get().prefs.data.first().musicBackgroundPlay
             }
         } catch (_: Exception) { true }
-        if (mediaSession == null || !bgPlay || player?.playWhenReady == false || player?.mediaItemCount == 0) {
-            stopSelf()
+        // #AUDIO-BG (2026-12-19): свайп приложения из recents НЕ должен убивать
+        // плеер на паузе. Раньше ветка `playWhenReady == false` звала stopSelf()
+        // — пауза + свайп = сервис убит, уведомление исчезло (не канон:
+        // Spotify и др. плееры на паузе держат FGS + уведомление). Теперь
+        // останавливаемся ТОЛЬКО когда: нет сессии, фоновое воспроизведение
+        // отключено настройкой (bgPlay=false — прежнее поведение «стоп») или
+        // очередь пуста. Остановка — pauseAllPlayersAndStopSelf() —
+        // media3-рекомендованный безопасный стоп для onTaskRemoved (метод
+        // MediaSessionService; глушит ВСЕХ игроков перед stopSelf, не оставляя
+        // «висящий» звук): developer.android.com/media/implement —
+        // «MediaSessionService background playback».
+        // Ограничение Media3 (по исследованию): при паузе сервис сам выходит
+        // из foreground через 10 мин (DEFAULT_FOREGROUND_SERVICE_TIMEOUT_MS=
+        // 600000, не конфигурируется) → процесс уходит в cached. Переживание
+        // свайпа на паузе >10 мин + восстановление после убийства процесса
+        // обеспечивает onPlaybackResumption (ниже) + battery exemption
+        // (#BATTERY-EXEMPT, отдельная задача).
+        if (mediaSession == null || !bgPlay || player?.mediaItemCount == 0) {
+            pauseAllPlayersAndStopSelf()
         }
     }
 

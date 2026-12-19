@@ -1070,6 +1070,56 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
     /** #OFFLINE-TAB: установить формат сохранения аудио (M4A/MP3). */
     suspend fun setAudioFormat(v: AudioFormat)           = put(Keys.AUDIO_FORMAT, v.prefValue)
     suspend fun setAudioQuality(v: AudioQuality)          = put(Keys.AUDIO_QUALITY, v.prefValue)
+
+    // ─── #AUDIO-BG (2026-12-19): «последний аудиотрек» для onPlaybackResumption ───
+    // Восстановление воспроизведения по уведомлению/медиакнопке после убийства
+    // процесса. Пишется атомарно одной ds.edit транзакцией (не 6 × put —
+    // паттерн bulk-записей этого файла). Snapshot НЕ расширялся намеренно:
+    // данные нужны только PlayerService — узкий reader audioLastTrack ниже.
+    /** Снимок «последнего трека» — семантика полей см. PlayerService.persistLastTrack. */
+    data class AudioLastTrack(
+        val mediaId: String,
+        val title: String,
+        val artist: String,
+        val source: String,
+        val positionMs: Long,
+        val updatedAt: Long,
+    )
+
+    /** #AUDIO-BG: сохранить «последний трек» целиком (смена трека). */
+    suspend fun setAudioLastTrack(mediaId: String, title: String, artist: String, source: String, positionMs: Long, updatedAt: Long) {
+        ds.edit { p ->
+            p[Keys.AUDIO_LAST_MEDIA_ID] = mediaId
+            p[Keys.AUDIO_LAST_TITLE] = title
+            p[Keys.AUDIO_LAST_ARTIST] = artist
+            p[Keys.AUDIO_LAST_SOURCE] = source
+            p[Keys.AUDIO_LAST_POSITION_MS] = positionMs
+            p[Keys.AUDIO_LAST_UPDATED_AT] = updatedAt
+        }
+    }
+
+    /** #AUDIO-BG: обновить только позицию/время (пауза или остановка трека). */
+    suspend fun setAudioLastPosition(positionMs: Long, updatedAt: Long) {
+        ds.edit { p ->
+            p[Keys.AUDIO_LAST_POSITION_MS] = positionMs
+            p[Keys.AUDIO_LAST_UPDATED_AT] = updatedAt
+        }
+    }
+
+    /** #AUDIO-BG: null — записи нет (восстановление уходит в дефолт «открыть приложение»). */
+    suspend fun audioLastTrack(): AudioLastTrack? {
+        val p = ds.data.first()
+        val mediaId = p[Keys.AUDIO_LAST_MEDIA_ID] ?: return null
+        return AudioLastTrack(
+            mediaId = mediaId,
+            title = p[Keys.AUDIO_LAST_TITLE] ?: "",
+            artist = p[Keys.AUDIO_LAST_ARTIST] ?: "",
+            source = p[Keys.AUDIO_LAST_SOURCE] ?: "",
+            positionMs = p[Keys.AUDIO_LAST_POSITION_MS] ?: 0L,
+            updatedAt = p[Keys.AUDIO_LAST_UPDATED_AT] ?: 0L,
+        )
+    }
+
     /** §42.12 P1 #3: писать MP4 metadata теги. */
     suspend fun setWriteId3Tags(v: Boolean)             = put(Keys.WRITE_ID3_TAGS, v)
     /** §42.12 P2 #8: добавлять тексты из Genius в ©lyr. */
@@ -2398,6 +2448,17 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val CHANNEL_NOTIF_ENABLED = stringPreferencesKey("channel_notif_enabled")
         // Волна 40 #BOOKMARKS-TRACKS: локальные закладки треков (JSON array of Track).
         val TRACK_BOOKMARKS_DATA  = stringPreferencesKey("track_bookmarks_data")
+        // #AUDIO-BG (2026-12-19): «последний аудиотрек» для onPlaybackResumption —
+        // восстановление воспроизведения по уведомлению/медиакнопке после убийства
+        // процесса (пишут PlayerService.persistLastTrack / persistLastPosition,
+        // читает PlayerService.onPlaybackResumption). source — playback URI
+        // MediaItem (локальный файл или VK HLS URL) для повторной сборки item.
+        val AUDIO_LAST_MEDIA_ID      = stringPreferencesKey("audio_last_media_id")
+        val AUDIO_LAST_TITLE         = stringPreferencesKey("audio_last_title")
+        val AUDIO_LAST_ARTIST        = stringPreferencesKey("audio_last_artist")
+        val AUDIO_LAST_SOURCE        = stringPreferencesKey("audio_last_source")
+        val AUDIO_LAST_POSITION_MS   = longPreferencesKey("audio_last_position_ms")
+        val AUDIO_LAST_UPDATED_AT    = longPreferencesKey("audio_last_updated_at")
         // #CALLS-SNAP (2026-09-05): конфигурация сайдбара «Звонков» (Этап А3)
         val CALLS_SIDEBAR_CFG     = stringPreferencesKey("calls_sidebar_cfg")
         // #CALLS-Z (2026-09-05): Этап З2 — дефолты устройств/шумодава звонков
