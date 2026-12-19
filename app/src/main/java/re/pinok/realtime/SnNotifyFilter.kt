@@ -32,8 +32,21 @@ import re.pinok.util.AppLog
  *   sn_comments      → type.startsWith("comment_")     (default: true)
  *   sn_reposts       → type == "copy"                  (default: false!)
  *   sn_replies       → type in {reply_comment, reply_to_comment}  (default: true)
- *   sn_copies        → type == "copy"  (alias sn_reposts)         (default: false!)
  *   sn_wall_posts    → type == "wall"                  (default: true)
+ *
+ *   #NOTIF-FEEDBACK-V2 (2026-12-18): «Обратная связь» — локальный слой для
+ *   всех категорий (двойной слой: сервер-форма act=notify_group_save + этот
+ *   фильтр). Раньше 6 из 8 ключей были только серверными — при сбое веб-формы
+ *   уведомления проходили локально. Типы из resolveRedesignNotificationType:
+ *   story/clip — прямые маппинги, их подтипы приходят как raw entity.type
+ *   (pass-through "else -> parentType"), поэтому — префиксное совпадение:
+ *
+ *   sn_related_events   → type.startsWith("related")            (default: true)
+ *   sn_story_reply      → story* + reply                        (default: true)
+ *   sn_story_question   → story* + question                     (default: false)
+ *   sn_clips_duet       → clip* + duet                          (default: false)
+ *   sn_clips_from_video → clips_from_video / clip_from_video    (default: false)
+ *   sn_co_ownership     → co_ownership / coownership            (default: false)
  *   sn_friend_accepted → type == "friend_accepted"     (default: true)
  *   sn_friends_follow  → type == "follow"              (default: true)
  *   sn_friend_requests → type == "friend_request"      (default: true)
@@ -47,6 +60,10 @@ import re.pinok.util.AppLog
  *   sn_stories       → type.startsWith("story")        (default: true)
  *   sn_photo_tags    → type == "tag_photo"             (default: true)
  *   sn_polls         → type.startsWith("poll_")        (default: true)
+ *
+ *   sn_copies УДАЛЁН (дедуп #NOTIF-FEEDBACK-V2: «Поделились» и «Репосты» —
+ *   одна веб-группа copies в m.vk.ru; локально управляет sn_reposts). Старые
+ *   записи sn_copies в кэше-JSON игнорируются — предиката больше нет.
  *
  * Если ключ отсутствует в states — используется default из VK (см. выше).
  *
@@ -70,7 +87,7 @@ object SnNotifyFilter {
      * Default values для sn_* ключей (как в VK web settings).
      * Если ключ отсутствует в states — используем эти.
      *
-     * ВАЖНО: некоторые defaults = false (sn_likes, sn_reposts, sn_copies,
+     * ВАЖНО: некоторые defaults = false (sn_likes, sn_reposts,
      * sn_new_posts, sn_app_invites) — VK по умолчанию НЕ шлёт push для них.
      * Но т.к. PinoK опрашивает getRedesign (не FCM), мы применяем эти
      * defaults client-side: если пользователь не менял — лайки/репосты
@@ -99,8 +116,7 @@ object SnNotifyFilter {
         "sn_comments" to true,
         "sn_reposts" to false,     // VK default: OFF
         "sn_replies" to true,
-        // Feedback
-        "sn_copies" to false,      // VK default: OFF (alias sn_reposts)
+        // Feedback (#NOTIF-FEEDBACK-V2: sn_copies убран — дедуп со sn_reposts)
         "sn_wall_posts" to true,
         "sn_related_events" to true,
         "sn_story_reply" to true,
@@ -150,11 +166,20 @@ object SnNotifyFilter {
         "sn_likes" to { it.type.startsWith("like_") },
         "sn_comments" to { it.type.startsWith("comment_") },
         "sn_reposts" to { it.type == "copy" },
-        "sn_copies" to { it.type == "copy" },  // alias
         "sn_replies" to { it.type == "reply_comment" || it.type == "reply_to_comment" },
         // Стена
         "sn_wall_posts" to { it.type == "wall" },
         "sn_new_posts" to { it.type == "wall" && it.parentOwnerId > 0 },
+        // #NOTIF-FEEDBACK-V2 (2026-12-18): «Обратная связь» — локальная фильтрация
+        // всех категорий секции (раньше — только сервер). Direct-типов story_reply/
+        // clips_duet и т.п. resolveRedesignNotificationType не производит — они
+        // приходят как raw entity.type (pass-through), поэтому префиксы + подстроки.
+        "sn_related_events" to { it.type.startsWith("related") },
+        "sn_story_reply" to { it.type.startsWith("story_reply") || (it.type.startsWith("story") && it.type.contains("reply")) },
+        "sn_story_question" to { it.type.startsWith("story_question") || (it.type.startsWith("story") && it.type.contains("question")) },
+        "sn_clips_duet" to { it.type.startsWith("clips_duet") || (it.type.startsWith("clip") && it.type.contains("duet")) },
+        "sn_clips_from_video" to { it.type.startsWith("clips_from_video") || it.type.startsWith("clip_from_video") },
+        "sn_co_ownership" to { it.type.startsWith("co_ownership") || it.type.startsWith("coownership") },
         // Друзья
         "sn_friend_accepted" to { it.type == "friend_accepted" },
         "sn_friends_follow" to { it.type == "follow" },

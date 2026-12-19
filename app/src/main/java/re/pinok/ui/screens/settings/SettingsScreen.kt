@@ -7589,16 +7589,19 @@ private fun formatDisplayPath(path: String): String {
 /**
  * Fix #302 (Task 2-b): определение одного sn_* notification-тоггла.
  *
- * @param key     BFF-ключ параметра (например "sn_messages"). Отправляется
- *                на сервер через settingsGeneral.toggleNotify(key, enabled).
- * @param title   Русский заголовок строки.
- * @param default Значение по умолчанию (используется пока API не ответил
- *                и нет кэша в SovaPrefs.notifyCacheJson).
+ * @param key      BFF-ключ параметра (например "sn_messages"). Отправляется
+ *                 на сервер через settingsGeneral.toggleNotify(key, enabled).
+ * @param title    Русский заголовок строки.
+ * @param subtitle Русское пояснение (показывается под заголовком;
+ *                 пустая строка — без пояснения).
+ * @param default  Значение по умолчанию (используется пока API не ответил
+ *                 и нет кэша в SovaPrefs.notifyCacheJson).
  */
 private data class NotifyToggleDef(
     val key: String,
     val title: String,
     val default: Boolean,
+    val subtitle: String = "",
 )
 
 /**
@@ -7644,15 +7647,30 @@ private val NOTIFY_REACTION_TOGGLES: List<NotifyToggleDef> = listOf(
 
 // §1-NOTIF-ARCHIVE: «Обратная связь» — категории из архива m.vk.ru/settings?act=notify
 // (group= params), отсутствовавшие в приложении. Ключи sn_<archive_key>.
+//
+// #NOTIF-FEEDBACK-V2 (2026-12-18):
+//  1) Дедуп: «Поделились» (sn_copies) убран — дубль тумблера «Репосты»
+//     (sn_reposts, секция «Реакции и комментарии»): оба пишут ОДНУ веб-группу
+//     copies — при переключении одного кэш второго расходился.
+//  2) Подписи к каждому тумблеру (best-practice настроек уведомлений:
+//     Telegram/VK web — пояснение категории под заголовком).
+//  3) Двойной слой: сервер (act=notify_group_save) + локальная фильтрация
+//     в SnNotifyFilter — теперь все 7 ключей имеют предикаты там.
 private val NOTIFY_FEEDBACK_TOGGLES: List<NotifyToggleDef> = listOf(
-    NotifyToggleDef("sn_copies",           "Поделились",                    default = false),
-    NotifyToggleDef("sn_wall_posts",       "Посты на стене",                default = true),
-    NotifyToggleDef("sn_related_events",   "Связано с вами",                default = true),
-    NotifyToggleDef("sn_story_reply",      "Ответы на истории",             default = true),
-    NotifyToggleDef("sn_story_question",   "Вопросы и мнения в историях",   default = false),
-    NotifyToggleDef("sn_clips_duet",       "Дуэты с клипами",               default = false),
-    NotifyToggleDef("sn_clips_from_video", "Клипы с видео",                 default = false),
-    NotifyToggleDef("sn_co_ownership",     "Соавторство",                   default = false),
+    NotifyToggleDef("sn_wall_posts",       "Посты на стене",                default = true,
+        subtitle = "Новые записи на вашей стене"),
+    NotifyToggleDef("sn_related_events",   "Связано с вами",                default = true,
+        subtitle = "События, связанные с вами"),
+    NotifyToggleDef("sn_story_reply",      "Ответы на истории",             default = true,
+        subtitle = "Ответы на ваши истории"),
+    NotifyToggleDef("sn_story_question",   "Вопросы и мнения в историях",   default = false,
+        subtitle = "Вопросы и мнения в ваших историях"),
+    NotifyToggleDef("sn_clips_duet",       "Дуэты с клипами",               default = false,
+        subtitle = "Дуэты с вашими клипами"),
+    NotifyToggleDef("sn_clips_from_video", "Клипы с видео",                 default = false,
+        subtitle = "Клипы, созданные из ваших видео"),
+    NotifyToggleDef("sn_co_ownership",     "Соавторство",                   default = false,
+        subtitle = "Совместные публикации с вашим участием"),
 )
 
 private val NOTIFY_CONTENT_TOGGLES: List<NotifyToggleDef> = listOf(
@@ -7826,22 +7844,31 @@ private fun ToggleRowWithLoading(
  * Хелпер-расширение на LazyListScope — позволяет компактно описать
  * 6 секций (~20 тогглов) без дублирования кода. Каждый item получает
  * уникальный key (sn_*) для стабильной recomposition.
+ *
+ * #NOTIF-FEEDBACK-V2 (2026-12-18): subtitle из NotifyToggleDef рендерится
+ * в слоте ToggleRowWithLoading; footer — опциональная карточка после
+ * тумблеров (например, deep-link в системные каналы Android).
  */
 private fun LazyListScope.notifyToggleSection(
     sectionTitle: String,
     toggles: List<NotifyToggleDef>,
     states: Map<String, Boolean>,
     loadingKeys: Set<String>,
+    footer: (@Composable () -> Unit)? = null,
     onToggle: (String, Boolean) -> Unit,
 ) {
     item(key = "header_${sectionTitle}") { SectionHeader(sectionTitle) }
     items(toggles, key = { it.key }) { t ->
         ToggleRowWithLoading(
             title = t.title,
+            subtitle = t.subtitle.ifEmpty { null },
             checked = states[t.key] ?: NOTIFY_DEFAULTS[t.key] ?: true,
             loading = t.key in loadingKeys,
             onToggle = { onToggle(t.key, it) },
         )
+    }
+    if (footer != null) {
+        item(key = "footer_${sectionTitle}") { footer() }
     }
 }
 
@@ -8177,6 +8204,46 @@ private fun NotificationsTab(
             toggles = realNotifyToggles(NOTIFY_FEEDBACK_TOGGLES),
             states = notifyStates,
             loadingKeys = loadingKeys,
+            // #NOTIF-FEEDBACK-V2 (2026-12-18): best-practice Android — пер-категорийный
+            // звук/вибрация/важность живут в NotificationChannel (API 26+), менять их
+            // программно нельзя — даём пользователю системный deep-link.
+            footer = {
+                val ctx = LocalContext.current
+                Card(modifier = Modifier.fillMaxWidth().clickable {
+                    try {
+                        ctx.startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    } catch (_: Exception) {
+                    }
+                }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Тонкая настройка в системе",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Звук, вибрация и важность — в настройках Android",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
         ) { k, v -> toggleNotify(k, v) }
         notifyToggleSection(
             sectionTitle = "События",
