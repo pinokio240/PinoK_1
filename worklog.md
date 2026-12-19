@@ -1,3 +1,7 @@
+## 2026-12-19 18:12 MSK #PUSH-CHECK
+
+- #PUSH-CHECK — Диагностика работоспособности push-уведомлений: PushHealthChecker (permission/areNotificationsEnabled на всех API, POST_NOTIFICATIONS 33+, каналы messages и vk_security_alerts + заблокированные IMPORTANCE_NONE, FSI 34+, Doze-исключение) + тест-уведомление (канал messages, tag push_test); карточка «Диагностика push-уведомлений» во вкладке Уведомления (статусы + тест + обновление + deep-link в системные настройки при отказе); гейт MessageNotifier: «отключено в системе» ловится и на API <33. Источник: web-research паттернов (Android POST_NOTIFICATIONS/NotificationChannel/FSI/Doze; FCM dry_run/validateOnly; VK push-API публично закрыт — только клиентские проверки).
+
 ## 2026-12-19 13:28 MSK #NOTIF-FEEDBACK-V2
 
 - Раздел «Обратная связь» (Настройки→Уведомления) переработан по плану 4 шага: web-research VK API (account.setPushSettings требует device_id зарегистрированного устройства — для стороннего клиента нереалистично; рабочий онлайн-путь — веб-формы m.vk.ru act=notify_group_save, уже используются) + best-practice Android (NotificationChannel per-категория, Telegram-канон).

@@ -232,7 +232,7 @@ object MessageNotifier {
             }
 
             // Проверяем permission на Android 13+
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || NotificationManagerCompat.from(ctx).areNotificationsEnabled().not()) {
                 if (NotificationManagerCompat.from(ctx).areNotificationsEnabled().not()) {
                     AppLog.w(TAG, "Notifications not permitted — skipping")
                     return

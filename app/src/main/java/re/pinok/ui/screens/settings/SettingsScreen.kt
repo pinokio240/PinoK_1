@@ -103,6 +103,10 @@ import re.pinok.data.model.SettingsSection as BffSettingsSection
 import re.pinok.ui.theme.SovaColors
 import re.pinok.util.AppLog
 import re.pinok.ui.screens.calls.CameraTestScreen
+// #PUSH-CHECK (2026-12-19): самодиагностика push-конвейера — UI-агностный
+// checker из пакета realtime (permission/каналы/importance/FSI/Doze + тест).
+import re.pinok.realtime.PushHealthChecker
+import re.pinok.realtime.PushHealthItem
 // Fix #391 #IN-APP-UPDATER (волна 29-i): модель/менеджер обновлений — вкладка «Обновления».
 import re.pinok.updater.UpdateInfo
 import re.pinok.updater.UpdaterManager
@@ -125,6 +129,13 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Wifi
+// #PUSH-CHECK (2026-12-19): иконки карточки «Диагностика push-уведомлений»
+// (PushDiagnosticsCard во вкладке «Уведомления»). Refresh — filled-вариант:
+// outlined.Refresh (строка ниже) уже используется в этом файле ранее.
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -7905,6 +7916,14 @@ private fun NotificationsTab(
     var silentUntil by remember { androidx.compose.runtime.mutableStateOf<Long?>(null) }
     var silentLoading by remember { androidx.compose.runtime.mutableStateOf(false) }
 
+    // #PUSH-CHECK (2026-12-19): состояние диагностики push-уведомлений. Список
+    // пуст до первого collect() — карточка не рисуется. Локальная функция
+    // refreshHealth() вызывается из LaunchedEffect при первом показе вкладки
+    // и из кнопок «Обновить»/«Отправить тестовое уведомление» в карточке.
+    var pushHealth by remember { mutableStateOf<List<PushHealthItem>>(emptyList()) }
+    fun refreshHealth() { pushHealth = PushHealthChecker.collect(context) }
+    LaunchedEffect(Unit) { refreshHealth() }
+
     // #COMMUNITY-POSTS: состояние диалога выбора цвета уведомлений сообществ.
     var showCommunityColorDialog by remember { androidx.compose.runtime.mutableStateOf(false) }
 
@@ -8301,6 +8320,20 @@ private fun NotificationsTab(
                     )
                 }
             }
+        }
+        // #PUSH-CHECK (2026-12-19): карточка «Диагностика push-уведомлений» —
+        // статусы конвейера (permission/POST_NOTIFICATIONS/каналы/heads-up/Doze),
+        // тест-уведомление (канал messages, tag push_test), обновление статусов
+        // и deep-link в системные настройки при отказе в разрешении.
+        item {
+            PushDiagnosticsCard(
+                pushHealth = pushHealth,
+                onRefresh = { refreshHealth() },
+                onTest = {
+                    PushHealthChecker.sendTestNotification(context)
+                    refreshHealth()
+                },
+            )
         }
         item {
             ToggleRow(
@@ -9075,6 +9108,139 @@ private fun NotificationsTab(
                 showCommunityColorDialog = false
             },
         )
+    }
+}
+
+/**
+ * #PUSH-CHECK (2026-12-19): карточка «Диагностика push-уведомлений» во вкладке
+ * «Уведомления». Рисует статусы PushHealthChecker.collect() (разрешение на
+ * уведомления, POST_NOTIFICATIONS, каналы messages/vk_security_alerts +
+ * заблокированные IMPORTANCE_NONE, полноэкранный показ API 34+, Doze), кнопки
+ * «Отправить тестовое уведомление» (канал "messages", tag "push_test") и
+ * «Обновить», а при отказе в разрешении — deep-link в системные настройки
+ * уведомлений приложения (паттерн Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+ * + EXTRA_APP_PACKAGE + FLAG_ACTIVITY_NEW_TASK с try/catch — как в footer
+ * «Тонкая настройка в системе» этой же вкладки). До первого collect() список
+ * пуст — карточка целиком не рисуется. Канонический стиль строки:
+ * Card → Row(16.dp, CenterVertically) → Icon(primary) → Spacer(16.dp) →
+ * Column(title bodyLarge Medium / subtitle bodySmall onSurfaceVariant).
+ */
+@Composable
+private fun PushDiagnosticsCard(
+    pushHealth: List<PushHealthItem>,
+    onRefresh: () -> Unit,
+    onTest: () -> Unit,
+) {
+    if (pushHealth.isEmpty()) return
+
+    SectionHeader("Диагностика push-уведомлений")
+
+    pushHealth.forEach { item ->
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = if (item.ok) Icons.Default.CheckCircle
+                                  else Icons.Default.Error,
+                    contentDescription = null,
+                    tint = if (item.ok) MaterialTheme.colorScheme.primary
+                           else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(Modifier.width(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = item.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+
+    // Тест-уведомление: PushHealthChecker.sendTestNotification (гейт внутри —
+    // без разрешения молча выходит); onTest затем перечитывает статусы.
+    Card(modifier = Modifier.fillMaxWidth().clickable { onTest() }) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Send,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp),
+            )
+            Spacer(Modifier.width(16.dp))
+            Text(
+                text = "Отправить тестовое уведомление",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+
+    // Пересборка статусов (после изменения настроек системы или тест-уведомления).
+    Card(modifier = Modifier.fillMaxWidth().clickable { onRefresh() }) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp),
+            )
+            Spacer(Modifier.width(16.dp))
+            Text(
+                text = "Обновить",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+
+    // Отказ в разрешении на уведомления → deep-link в системные настройки
+    // уведомлений приложения (тот же паттерн, что в footer вкладки выше).
+    if (pushHealth.any { !it.ok && it.title == "Разрешение на уведомления" }) {
+        val ctx = LocalContext.current
+        Card(modifier = Modifier.fillMaxWidth().clickable {
+            try {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Exception) {
+            }
+        }) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Notifications,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    text = "Открыть настройки уведомлений системы",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
     }
 }
 
