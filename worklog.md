@@ -1,3 +1,8 @@
+## 2026-12-20 00:31 MSK #POWER-TAB
+- «Энергопотребление» — самостоятельная вкладка в настройках: SettingsTab.POWER (после Офлайн, иконка BatteryStd) + ветка when → PowerTab(context)
+- PowerSection вынесен item'ом из OfflineTab в новый PowerTab (канонический каркас LazyColumn 8.dp/spacedBy, как PermissionsTab); контент и логика секции без изменений
+- Комментарии #POWER-GRAPH синхронизированы с новым размещением; context в OfflineTab остаётся (используется карточкой батареи)
+- Проверки: nested-comments/secrets CLEAN, баланс {}/() дельта 0/0, дубликаты POWER после правок устранены
 ## 2026-12-20 00:19 MSK #WARN-FIX
 - PlayerService.kt:399 — 'Condition is always true': убран дублирующий localFile != null из условия — useLocal уже = localFile != null && exists(); внутри if smart-cast по flow-анализу (компилятор сам доказал импликацию)
 - SettingsScreen.kt:9422 — Icons.Default.Send deprecated → Icons.AutoMirrored.Filled.Send (+import automirrored.filled.Send)

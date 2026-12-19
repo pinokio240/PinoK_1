@@ -142,7 +142,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.BatteryAlert
-// #POWER-GRAPH (2026-12-19): иконки раздела «Энергопотребление» (OfflineTab).
+// #POWER-GRAPH (2026-12-19): иконки раздела «Энергопотребление» (#POWER-TAB).
 // Extended-набор подключён в app/build.gradle.kts:175 (libs.material-icons-extended);
 // BatteryAlert (ниже) и Refresh (filled/outlined) уже были в файле — добавляем минимум.
 import androidx.compose.material.icons.outlined.BatteryStd
@@ -239,6 +239,9 @@ private enum class SettingsTab(
     // #OFFLINE-TAB: управление офлайн-кэшем аудио — путь, формат (M4A/MP3),
     // «Очистить всё», «Загрузить всё» (sequential queue, Fix #265).
     OFFLINE("Офлайн", Icons.Outlined.CloudOff),
+    // #POWER-TAB (2026-12-20): «Энергопотребление» — самостоятельная вкладка
+    // (перенос секции #POWER-GRAPH из Офлайна по заказу пользователя).
+    POWER("Энергопотребление", Icons.Outlined.BatteryStd),
     VIDEO("Видео", Icons.Outlined.VideoLibrary),
     NETWORK("Сеть", Icons.Outlined.Cloud),
     // Fix #298: вкладка «Уведомления» — быстрый доступ к push-настройкам
@@ -515,6 +518,9 @@ fun SettingsScreen(
                     SettingsTab.MESSAGES -> MessagesTab(s, app, scope)
                     SettingsTab.MUSIC -> MusicTab(s, app, scope, context)
                     SettingsTab.OFFLINE -> OfflineTab(s, app, scope, context)
+                    // #POWER-TAB (2026-12-20): вкладка «Энергопотребление» —
+                    // PowerSection вынесен из Офлайна.
+                    SettingsTab.POWER -> PowerTab(context)
                     SettingsTab.VIDEO -> VideoTab(s, app, scope, context)
                     SettingsTab.NETWORK -> NetworkTab(s, app, scope)
                     SettingsTab.NOTIFICATIONS -> NotificationsTab(s, app, scope, onOpenNotificationSettings, onOpenBlacklist)
@@ -3077,11 +3083,8 @@ private fun OfflineTab(
             }
         }
 
-        // ── #POWER-GRAPH (2026-12-19): Энергопотребление — самосэмплирование
-        // BatteryManager (CURRENT_NOW/CHARGE_COUNTER/sticky-интент) в PowerMonitor;
-        // метрики мА·ч/доли/температура + Canvas-график 24ч, deep-link на
-        // системный расход. Вставлено ПОСЛЕ карточки «Оптимизация батареи».
-        item { PowerSection(context = context) }
+        // #POWER-TAB (2026-12-20): секция «Энергопотребление» перенесена в
+        // самостоятельную вкладку POWER (PowerTab) по заказу пользователя.
 
         // ── Формат файлов ─────────────────────────────────────────────
         item { SectionHeader("Формат файлов") }
@@ -3336,7 +3339,22 @@ private fun OfflineTab(
 }
 
 /**
- * #POWER-GRAPH (2026-12-19): раздел «Энергопотребление» (Настройки → Офлайн).
+ * #POWER-TAB (2026-12-20): самостоятельная вкладка «Энергопотребление» —
+ * PowerSection вынесен из OfflineTab (заказ: разделу нужна своя вкладка).
+ * Каркас — канонический LazyColumn(8.dp/spacedBy(8.dp)), как PermissionsTab.
+ */
+@Composable
+private fun PowerTab(context: android.content.Context) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item { PowerSection(context = context) }
+    }
+}
+
+/**
+ * #POWER-GRAPH (2026-12-19): раздел «Энергопотребление» (Настройки → Энергопотребление).
  *
  * Данные из [re.pinok.PowerMonitor] (самосэмплирование BatteryManager):
  *  - «Сейчас» — ток всей батареи (мА), температура, Зарядка/Батарея;
