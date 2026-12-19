@@ -55,6 +55,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -136,6 +137,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -150,6 +153,7 @@ import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.Shield
 // Fix #391 #IN-APP-UPDATER: иконка вкладки «Обновления» (system update — тренд системных настроек).
 import androidx.compose.material.icons.outlined.Build
@@ -173,6 +177,10 @@ import android.widget.Toast
 import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.text.DecimalFormat
 import java.io.File
 // #CALLS-Z (2026-09-05, Этап З): серверные тумблеры/персональные настройки + дефолты устройств.
@@ -9236,6 +9244,148 @@ private fun PushDiagnosticsCard(
                 Spacer(Modifier.width(16.dp))
                 Text(
                     text = "Открыть настройки уведомлений системы",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+
+    // #BATTERY-EXEMPT (2026-12-19): кнопки-исключения энергосбережения. Каждая видна,
+    // когда соответствующий пункт диагностики not-ok; после возврата из системного
+    // экрана (ON_RESUME) статусы пересобираются через onRefresh().
+    var pendingBatteryRefresh by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && pendingBatteryRefresh) {
+                pendingBatteryRefresh = false
+                onRefresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // (a) Исключить из оптимизации батареи (Doze) — ACTION_REQUEST_IGNORE_BATTERY_
+    // OPTIMIZATIONS (паттерн MainActivity #DOZE-RELIABILITY), fallback — системный
+    // список оптимизации батареи.
+    if (pushHealth.any { !it.ok && it.title == "Исключение из энергосбережения (Doze)" }) {
+        val ctx = LocalContext.current
+        Card(modifier = Modifier.fillMaxWidth().clickable {
+            try {
+                ctx.startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + ctx.packageName),
+                    )
+                )
+            } catch (e: Exception) {
+                try {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    )
+                } catch (e2: Exception) {
+                    AppLog.w("SettingsScreen", "battery exemption intent failed: " + e2.message)
+                }
+            }
+            pendingBatteryRefresh = true
+        }) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.BatteryAlert,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    text = "Исключить из оптимизации батареи",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+
+    // (b) Не приостанавливать работу в неактивный период — экран управления
+    // auto-revoke (hibernation) через IntentCompat; fallback — страница приложения
+    // в системных настройках (App info).
+    if (pushHealth.any {
+            !it.ok && it.title == "Приостановка в неактивный период (hibernation)" &&
+                it.detail != "Не поддерживается устройством"
+        }
+    ) {
+        val ctx = LocalContext.current
+        Card(modifier = Modifier.fillMaxWidth().clickable {
+            try {
+                ctx.startActivity(
+                    IntentCompat.createManageUnusedAppRestrictionsIntent(ctx, ctx.packageName)
+                )
+            } catch (_: Exception) {
+                try {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                            .setData(Uri.parse("package:" + ctx.packageName))
+                    )
+                } catch (e2: Exception) {
+                    AppLog.w("SettingsScreen", "unused app restrictions intent failed: " + e2.message)
+                }
+            }
+            pendingBatteryRefresh = true
+        }) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PauseCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    text = "Не приостанавливать работу в неактивный период",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+
+    // (c) Разрешить точные будильники — экран разрешения SCHEDULE_EXACT_ALARM (API 31+).
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        pushHealth.any { !it.ok && it.title == "Точные будильники" }
+    ) {
+        val ctx = LocalContext.current
+        Card(modifier = Modifier.fillMaxWidth().clickable {
+            try {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                        .setData(Uri.parse("package:" + ctx.packageName))
+                )
+            } catch (e: Exception) {
+                AppLog.w("SettingsScreen", "exact alarm intent failed: " + e.message)
+            }
+            pendingBatteryRefresh = true
+        }) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Alarm,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    text = "Разрешить точные будильники",
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                 )

@@ -1,7 +1,9 @@
 package re.pinok.realtime
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.NotificationManager
+import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -9,6 +11,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageManagerCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -138,6 +141,98 @@ object PushHealthChecker {
                 else "Ограничено (влияет на фоновый приём сообщений)",
             )
         )
+
+        // #BATTERY-EXEMPT (2026-12-19) 6. Приостановка в неактивный период (hibernation) —
+        // системная настройка «Приостановить работу в неактивный период» (auto-revoke/
+        // app hibernation): неиспользуемое приложение останавливают и лишают разрешений.
+        // DISABLED означает, что пользователь сделал исключение для приложения.
+        try {
+            val status = PackageManagerCompat.getUnusedAppRestrictionsStatus(context)
+            val (ok, detail) = when (status) {
+                PackageManagerCompat.DISABLED -> true to "Исключение установлено"
+                PackageManagerCompat.API_30_BACKPORT,
+                PackageManagerCompat.API_30,
+                PackageManagerCompat.API_31,
+                -> false to "Авто-отзыв активен — рекомендуется исключение"
+                PackageManagerCompat.FEATURE_NOT_AVAILABLE -> false to "Не поддерживается устройством"
+                else -> false to "Не определить"  // PackageManagerCompat.ERROR
+            }
+            items.add(
+                PushHealthItem(
+                    title = "Приостановка в неактивный период (hibernation)",
+                    ok = ok,
+                    detail = detail,
+                )
+            )
+        } catch (_: Exception) {
+            // API недоступен (например, нет Play Services для бэкпорта) — «не определить».
+            items.add(
+                PushHealthItem(
+                    title = "Приостановка в неактивный период (hibernation)",
+                    ok = false,
+                    detail = "Не определить",
+                )
+            )
+        }
+
+        // #BATTERY-EXEMPT (2026-12-19) 7. Режим приложения (standby bucket) — API 28+:
+        // чем глубже bucket, тем сильнее система урезает фоновую активность (JobScheduler,
+        // сеть, wake-locks). RARE=40 и RESTRICTED=45 — тревожные значения для push.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+                val bucket = usm.appStandbyBucket
+                val name = when (bucket) {
+                    5 -> "EXEMPTED"
+                    10 -> "ACTIVE"
+                    20 -> "WORKING_SET"
+                    30 -> "FREQUENT"
+                    40 -> "RARE"
+                    45 -> "RESTRICTED"
+                    else -> bucket.toString()
+                }
+                items.add(
+                    PushHealthItem(
+                        title = "Режим приложения (standby bucket)",
+                        ok = bucket < 40,
+                        detail = name,
+                    )
+                )
+            } catch (_: Exception) {
+                items.add(
+                    PushHealthItem(
+                        title = "Режим приложения (standby bucket)",
+                        ok = false,
+                        detail = "Не определить",
+                    )
+                )
+            }
+        }
+
+        // #BATTERY-EXEMPT (2026-12-19) 8. Точные будильники — API 31+ (SCHEDULE_EXACT_ALARM):
+        // разрешение может быть отозвано, тогда точные фоновые будильники (перезапуск
+        // сокета, переподключение) перестают срабатывать. На API < 31 разрешены всегда.
+        try {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val exactAllowed =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.canScheduleExactAlarms() else true
+            items.add(
+                PushHealthItem(
+                    title = "Точные будильники",
+                    ok = exactAllowed,
+                    detail = if (exactAllowed) "Разрешены"
+                    else "Отозваны — фоновые будильники под угрозой",
+                )
+            )
+        } catch (_: Exception) {
+            items.add(
+                PushHealthItem(
+                    title = "Точные будильники",
+                    ok = false,
+                    detail = "Не определить",
+                )
+            )
+        }
 
         return items
     }
