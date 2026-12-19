@@ -50,9 +50,9 @@ android {
         // окна PiP (40-160%), длинные видео, HLS-resume, прогресс загрузки + в
         // уведомлении, авторизация 2 (переход в UI), статус-бар-иконка, надёжное
         // прикрепление файлов.
-        versionCode = 236
-        versionName = "2.3.6"
-        buildConfigField("String", "BUILD_TIMESTAMP", "\"2026-12-14T12:00:00+03:00\"")
+        versionCode = 237
+        versionName = "2.3.7"
+        buildConfigField("String", "BUILD_TIMESTAMP", "\"2026-12-19T12:00:00+03:00\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
