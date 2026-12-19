@@ -1,3 +1,8 @@
+## 2026-12-20 01:00 MSK #POWER-FIX
+- Раздел «Энергопотребление»: исправлена математика метрик (минимальные правки, логика сохранена).
+- PowerMonitor.stats: dayPercent делил суточный расход на ОСТАТОЧНЫЙ заряд (CHARGE_COUNTER), а не полную ёмкость — на наполовину разряженной батарее процент завышался ≈2×. Теперь полная ёмкость = остаток / (level/scale) из sticky-интента, guard'ы level/scale>0, fallback 0.
+- Tail (ток последнего сэмпла до «now», ≤2 мин) учитывался только в корзине графика hourly[23] — «За час»/«За сутки» отставали от sum(hourly). Теперь tail входит в dayMah (+hourMah/hourly[23] при last.ts>=hourStart); на зарядке tail пропускается (методология).
+- Doc-комментарии методологии обновлены (PowerMonitor, PowerSection). Проверки: nested-comments CLEAN, secrets OK, баланс 0/0 net.
 ## 2026-12-20 00:31 MSK #POWER-TAB
 - «Энергопотребление» — самостоятельная вкладка в настройках: SettingsTab.POWER (после Офлайн, иконка BatteryStd) + ветка when → PowerTab(context)
 - PowerSection вынесен item'ом из OfflineTab в новый PowerTab (канонический каркас LazyColumn 8.dp/spacedBy, как PermissionsTab); контент и логика секции без изменений

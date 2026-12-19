@@ -64,9 +64,11 @@ data class PowerStats(
  *    плюс OEM-квирки: знак/единицы различаются (Samsung инвертирует и отдаёт
  *    мА) → берём abs() и считаем оценкой, не точной атрибуцией. Часть прошивок
  *    возвращает константный 0 или Long.MIN_VALUE — такие сэмплы пропускаем.
- *  - На зарядке расход не считаем (plugged != 0 → сэмпл пропускается).
- *  - CHARGE_COUNTER возвращает остаточный заряд (мкА·ч) на момент чтения,
- *    поэтому dayPercent — грубая оценка «% батареи в сутки» относительно него.
+ *  - На зарядке расход не считаем (plugged != 0 → сэмпл и tail пропускаются).
+ *  - #POWER-FIX (2026-12-20): полная ёмкость оценивается как CHARGE_COUNTER /
+ *    (level/scale) — CHARGE_COUNTER возвращает ОСТАТОЧНЫЙ заряд (мкА·ч),
+ *    деление суточного расхода на остаток завышало процент (на наполовину
+ *    разряженной батарее ≈2×).
  *
  * Источник методологии: developer.android.com BatteryManager, AccuBattery
  * (учёт OEM-квирков знака/единиц через abs и номинальный интервал).
@@ -148,14 +150,19 @@ object PowerMonitor {
         val now = System.currentTimeMillis()
         val samples = runCatching { parseList(context.ds.data.first()[KEY]) }
             .getOrDefault(emptyList())
-        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-        // Полный заряд для «% батареи» (см. ограничение в doc-comment объекта).
-        val chargeCounter = bm?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: 0L
-        val fullChargeMah = if (chargeCounter == Long.MIN_VALUE || chargeCounter <= 0L) 0f
-        else chargeCounter / 1e6f
         val sticky = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val charging = sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 1)?.let { it != 0 } ?: false
         val tempC = sticky?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)?.div(10f) ?: 0f
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val chargeCounter = bm?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: 0L
+        // #POWER-FIX (2026-12-20): полная ёмкость = остаток / (level/scale).
+        // Ранее делили на сам остаток (CHARGE_COUNTER) — процент был завышен.
+        val fullChargeMah: Float = run {
+            val base = if (chargeCounter == Long.MIN_VALUE || chargeCounter <= 0L) 0f else chargeCounter / 1e6f
+            val level = sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) ?: 0
+            val scale = sticky?.getIntExtra(BatteryManager.EXTRA_SCALE, 0) ?: 0
+            if (base > 0f && level > 0 && scale > 0) base * scale / level else 0f
+        }
         if (samples.isEmpty()) {
             return PowerStats(0f, 0f, 0f, 0f, 0f, 0f, tempC, charging, List(24) { 0f }, 0)
         }
@@ -183,10 +190,19 @@ object PowerMonitor {
             val idx = (23 - ((now - cur.ts) / HOUR_MS).toInt()).coerceIn(0, 23)
             hourly[idx] += c
         }
-        // Корзина «сейчас» добирает накопленным с последнего сэмпла (скатерть
-        // ещё бежит — текущий ток тянем вперёд до now).
+        // #POWER-FIX (2026-12-20): tail — ток последнего сэмпла, продлённый до
+        // now, учитываем во ВСЕХ агрегатах (раньше только в корзине графика —
+        // «За час»/«За сутки» отставали от sum(hourly)); на зарядке tail
+        // пропускаем (методология: расход на зарядке не считаем).
         val tailDt = (now - last.ts).coerceIn(0L, MAX_DT_MS)
-        if (last.ts >= hourStart) hourly[23] += (last.ua.toLong() * tailDt) / 3.6e9f
+        if (!charging && last.ts >= dayStart) {
+            val tailC = (last.ua.toLong() * tailDt) / 3.6e9f
+            dayMah += tailC
+            if (last.ts >= hourStart) {
+                hourMah += tailC
+                hourly[23] += tailC
+            }
+        }
         val dayPercent = if (fullChargeMah > 0f) dayMah / fullChargeMah * 100f else 0f
         val fgShare = if (samples24 > 0) fgCount * 100f / samples24 else 0f
         val screenShare = if (samples24 > 0) screenCount * 100f / samples24 else 0f
