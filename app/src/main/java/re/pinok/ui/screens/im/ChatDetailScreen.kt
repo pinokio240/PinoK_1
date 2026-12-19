@@ -433,6 +433,19 @@ data class AttachmentSelectionState(
     val onLongPress: () -> Unit,
 )
 val LocalAttachmentSelection = staticCompositionLocalOf<AttachmentSelectionState?> { null }
+
+// #COMPILE-FIX: ContentResolver.canRead в SDK нет — читаемость URI проверяется
+// через checkUriPermission (transient-гранты могут умереть после перезагрузки);
+// исключения (SecurityException) трактуем как «не читается».
+private fun uriReadable(c: android.content.ContentResolver, uri: Uri): Boolean = runCatching {
+    c.checkUriPermission(
+        uri,
+        android.os.Process.myPid(),
+        android.os.Process.myUid(),
+        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+}.getOrDefault(false)
+
 private fun reactionEmoji(id: Int): String =
     REACTION_EMOJIS.firstOrNull { it.first == id }?.second ?: "\u2753" // ❓
 
@@ -1058,7 +1071,7 @@ fun ChatDetailScreen(
     // #DRAFTS (2026-12-19): одноразовое восстановление черновика при входе в
     // диалог — ТОЛЬКО если пользователь ещё ничего не ввёл (поле пусто и все
     // списки вложений пусты), иначе пропуск — не затирать свежий ввод.
-    // URI перепроверяются через ContentResolver.canRead: гранты на файлы могут
+    // URI перепроверяются через checkUriPermission: гранты на файлы могут
     // умереть после перезагрузки устройства — такие вложения отбрасываются.
     LaunchedEffect(peerId) {
         if (draftRestored) return@LaunchedEffect
@@ -1071,11 +1084,11 @@ fun ChatDetailScreen(
         inputText = draft.text
         pendingPhotos = draft.photos.mapNotNull { s ->
             val uri = Uri.parse(s)
-            if (app.contentResolver.canRead(uri)) PendingPhoto(nextPendingPhotoId(), uri) else null
+            if (uriReadable(app.contentResolver, uri)) PendingPhoto(nextPendingPhotoId(), uri) else null
         }
         pendingFiles = draft.files.mapNotNull { f ->
             val uri = Uri.parse(f.uri)
-            if (!app.contentResolver.canRead(uri)) return@mapNotNull null
+            if (!uriReadable(app.contentResolver, uri)) return@mapNotNull null
             PendingFileAttachment(
                 id = nextPendingFileId(),
                 uri = uri,
@@ -2143,8 +2156,9 @@ fun ChatDetailScreen(
     // #DRAFTS (2026-12-19): сохранение черновика при ON_STOP (процесс могут убить,
     // пока чат в фоне). Отдельный DisposableEffect — существующую логику очистки
     // записи/плееров выше не трогаем. scope жив (композиция не уничтожена).
-    DisposableEffect(LocalLifecycleOwner.current) {
-        val owner = LocalLifecycleOwner.current
+    val draftOwner = LocalLifecycleOwner.current
+    DisposableEffect(draftOwner) {
+        val owner = draftOwner
         val draftStopObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 scope.launch {

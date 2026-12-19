@@ -21,7 +21,7 @@ import re.pinok.util.AppLog
  * восстанавливается при возврате в диалог), DataStore updateData (атомарный
  * read-modify-write), URI-гранты ACTION_OPEN_DOCUMENT/WIA — переживают смерть
  * процесса, но НЕ перезагрузку устройства → при восстановлении URI
- * перепроверяются через ContentResolver.canRead (фильтр на стороне ChatDetailScreen).
+ * перепроверяются через checkUriPermission (фильтр на стороне ChatDetailScreen).
  */
 data class ChatDraft(
     val text: String = "",
@@ -69,9 +69,13 @@ object ChatDrafts {
     private fun contextOrNull(): Context? = SovaApp.getOrNull()?.applicationContext
 
     private fun parseMap(raw: String?): MutableMap<String, ChatDraft> {
-        if (raw.isNullOrBlank()) return mutableMapOf()
-        return runCatching { gson.fromJson<MutableMap<String, ChatDraft>>(raw, mapType) }
-            .getOrNull() ?: mutableMapOf().also { AppLog.w(TAG, "#DRAFTS: коррупт-JSON черновиков — начинаем с пустой карты") }
+        if (raw.isNullOrBlank()) return mutableMapOf<String, ChatDraft>()
+        val parsed: MutableMap<String, ChatDraft>? = runCatching {
+            gson.fromJson<MutableMap<String, ChatDraft>>(raw, mapType)
+        }.getOrNull()
+        return parsed ?: mutableMapOf<String, ChatDraft>().also {
+            AppLog.w(TAG, "#DRAFTS: коррупт-JSON черновиков — начинаем с пустой карты")
+        }
     }
 
     /**

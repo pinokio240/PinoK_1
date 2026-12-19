@@ -11,7 +11,6 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.core.content.pm.PackageManagerCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -145,27 +144,24 @@ object PushHealthChecker {
         // #BATTERY-EXEMPT (2026-12-19) 6. Приостановка в неактивный период (hibernation) —
         // системная настройка «Приостановить работу в неактивный период» (auto-revoke/
         // app hibernation): неиспользуемое приложение останавливают и лишают разрешений.
-        // DISABLED означает, что пользователь сделал исключение для приложения.
+        // Прямой SDK API (без androidx-обёртки, отсутствующей в classpath проекта):
+        // isAutoRevokeWhitelisted()==true означает исключение установлено.
         try {
-            val status = PackageManagerCompat.getUnusedAppRestrictionsStatus(context)
-            val (ok, detail) = when (status) {
-                PackageManagerCompat.DISABLED -> true to "Исключение установлено"
-                PackageManagerCompat.API_30_BACKPORT,
-                PackageManagerCompat.API_30,
-                PackageManagerCompat.API_31,
-                -> false to "Авто-отзыв активен — рекомендуется исключение"
-                PackageManagerCompat.FEATURE_NOT_AVAILABLE -> false to "Не поддерживается устройством"
-                else -> false to "Не определить"  // PackageManagerCompat.ERROR
+            val ok = if (Build.VERSION.SDK_INT >= 30) {
+                context.packageManager.isAutoRevokeWhitelisted()
+            } else {
+                true  // API < 30: механизма авто-отзыва нет — приостановки не будет.
             }
             items.add(
                 PushHealthItem(
                     title = "Приостановка в неактивный период (hibernation)",
                     ok = ok,
-                    detail = detail,
+                    detail = if (ok) "Исключение установлено"
+                    else "Авто-отзыв активен — рекомендуется исключение",
                 )
             )
         } catch (_: Exception) {
-            // API недоступен (например, нет Play Services для бэкпорта) — «не определить».
+            // API недоступен (ошибка PackageManager) — «не определить».
             items.add(
                 PushHealthItem(
                     title = "Приостановка в неактивный период (hibernation)",

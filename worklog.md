@@ -1,3 +1,10 @@
+## 2026-12-19 23:59 MSK #COMPILE-FIX
+
+- ChatDrafts.parseMap: явные типы (устранён inference K/V/T в elvis-цепочке)
+- PushHealthChecker: PackageManagerCompat → SDK isAutoRevokeWhitelisted (API 30+)
+- PlayerService: импорт nested MediaSession.MediaItemsWithStartPosition
+- ChatDetailScreen: uriReadable(checkUriPermission) вместо несуществующего ContentResolver.canRead; owner вынесен из DisposableEffect-лямбды (composable-фикс)
+
 ## 2026-12-19 19:42 MSK #POWER-GRAPH
 
 - #POWER-GRAPH — Раздел «Энергопотребление» в Настройки→Офлайн: самосэмплирование BatteryManager.BATTERY_PROPERTY_CURRENT_NOW (мкА, abs; per-app атрибуции в публичных API нет — оценка), CHARGE_COUNTER (ёмкость для «% батареи/сутки»), sticky ACTION_BATTERY_CHANGED (plugged/температура); сэмпл каждые 60с пока процесс жив, кольцевой буфер 1500 сэмплов в DataStore (power_stats, Gson); метрики: текущий мА/°C, мА·ч за час/сутки, ≈% батареи в сутки, fg/bg и screen-on доли; Canvas-график 24ч (бары мА·ч по часам, авто-масштаб); deep-link на системный расход. Источник: developer.android.com BatteryManager, AccuBattery methodology (OEM-квирки знака/единиц), Canvas DrawScope.
