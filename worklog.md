@@ -1,3 +1,11 @@
+## 2026-12-19 13:28 MSK #NOTIF-FEEDBACK-V2
+
+- Раздел «Обратная связь» (Настройки→Уведомления) переработан по плану 4 шага: web-research VK API (account.setPushSettings требует device_id зарегистрированного устройства — для стороннего клиента нереалистично; рабочий онлайн-путь — веб-формы m.vk.ru act=notify_group_save, уже используются) + best-practice Android (NotificationChannel per-категория, Telegram-канон).
+- Двойной слой: 6 «серверных» тумблеров (sn_related_events, sn_story_reply, sn_story_question, sn_clips_duet, sn_clips_from_video, sn_co_ownership) получили локальные предикаты в SnNotifyFilter (префиксное совпадение типа: story/clip подтипы приходят как raw entity.type pass-through) — фильтрация работает даже при сбое веб-формы.
+- Дедуп: «Поделились» (sn_copies) убран из секции — дубль «Репостов» (sn_reposts, «Реакции и комментарии»): оба ключа писали одну веб-группу copies (рассинхрон кэша); предикат sn_copies удалён, старые записи кэша игнорируются.
+- Подписи (subtitle) ко всем 7 тумблерам секции; NotifyToggleDef расширен полем subtitle (опционально, остальные секции не тронуты).
+- Карточка «Тонкая настройка в системе» в конце секции — deep-link в системные настройки уведомлений Android (ACTION_APP_NOTIFICATION_SETTINGS; звук/вибрация/важность каналов менять программно нельзя — канон API 26+).
+
 ## 2026-12-18 16:23 MSK #WARN-FIX
 
 - VideoPlayerScreen.kt: убраны 3 лишних safe-call `bestGroup?.getFormat` → `bestGroup.getFormat` (smart-cast TrackGroup после null-check) — warning'и 375:87, 429:62, 429:118 без изменения логики
