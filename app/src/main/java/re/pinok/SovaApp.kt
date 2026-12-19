@@ -960,6 +960,11 @@ class SovaApp : Application(), SingletonImageLoader.Factory, CallsDependencies, 
                 "(if false, siren tracks cache as .ts with Wi-Fi badge)")
         }
 
+        // #POWER-GRAPH (2026-12-19): самосэмплирование батареи — сэмпл каждые 60с,
+        // кольцевой буфер 1500 сэмплов в DataStore (power_stats). Используем
+        // СУЩЕСТВУЮЩИЙ процесс-живущий appScope (keepAliveScope) — второй scope не создаём.
+        PowerMonitor.start(appScope)
+
         // Fix #340: трекинг foreground-состояния через ActivityLifecycleCallbacks.
         //_startedActivities инкрементится в onActivityStarted, декрементится в
         // onActivityStopped. isAnyActivityForeground() использует сервис для

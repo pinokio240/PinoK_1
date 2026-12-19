@@ -2,6 +2,7 @@ package re.pinok.ui.screens.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -70,6 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.graphics.Color
@@ -139,6 +142,15 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.BatteryAlert
+// #POWER-GRAPH (2026-12-19): иконки раздела «Энергопотребление» (OfflineTab).
+// Extended-набор подключён в app/build.gradle.kts:175 (libs.material-icons-extended);
+// BatteryAlert (ниже) и Refresh (filled/outlined) уже были в файле — добавляем минимум.
+import androidx.compose.material.icons.outlined.BatteryStd
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Insights
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -3065,6 +3077,12 @@ private fun OfflineTab(
             }
         }
 
+        // ── #POWER-GRAPH (2026-12-19): Энергопотребление — самосэмплирование
+        // BatteryManager (CURRENT_NOW/CHARGE_COUNTER/sticky-интент) в PowerMonitor;
+        // метрики мА·ч/доли/температура + Canvas-график 24ч, deep-link на
+        // системный расход. Вставлено ПОСЛЕ карточки «Оптимизация батареи».
+        item { PowerSection(context = context) }
+
         // ── Формат файлов ─────────────────────────────────────────────
         item { SectionHeader("Формат файлов") }
         item {
@@ -3314,6 +3332,225 @@ private fun OfflineTab(
                 TextButton(onClick = { showDownloadAllDialog = false }) { Text("Отмена") }
             },
         )
+    }
+}
+
+/**
+ * #POWER-GRAPH (2026-12-19): раздел «Энергопотребление» (Настройки → Офлайн).
+ *
+ * Данные из [re.pinok.PowerMonitor] (самосэмплирование BatteryManager):
+ *  - «Сейчас» — ток всей батареи (мА), температура, Зарядка/Батарея;
+ *  - «За час» / «За сутки» — интеграл мкА → мА·ч (per-app атрибуции в
+ *    публичных API нет → оценка, не точное измерение процесса);
+ *  - «≈% батареи» за сутки — относительно CHARGE_COUNTER (остаточный заряд);
+ *  - доли foreground и screen-on за 24ч; «Данные» — размер буфера и глубина.
+ *
+ * Обновление: при входе во вкладку + кнопка «Обновить» (refreshTick →
+ * пересчёт в LaunchedEffect; чтение DataStore/Gson — на Dispatchers.IO).
+ */
+@Composable
+private fun PowerSection(context: android.content.Context) {
+    var stats by remember { mutableStateOf<re.pinok.PowerStats?>(null) }
+    var refreshTick by remember { mutableStateOf(0) }
+    LaunchedEffect(refreshTick) {
+        stats = withContext(Dispatchers.IO) { re.pinok.PowerMonitor.stats(context) }
+    }
+    val st = stats
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionHeader("Энергопотребление")
+
+        // ── График 24ч: бары мА·ч по часам (Canvas, авто-масштаб) ──────
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                if (st == null || st.sampleCount < 2) {
+                    // Меньше 2 сэмплов — интеграл/график не имеют смысла.
+                    Text(
+                        "Данные собираются — нужны ~2 минуты работы приложения",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                } else {
+                    PowerHourlyChart(st.hourly)
+                }
+            }
+        }
+
+        // ── Метрики: канонический паттерн Card → Row(16.dp) → Icon → Column ──
+        PowerMetricRow(
+            icon = Icons.Outlined.Bolt,
+            title = "Сейчас",
+            subtitle = if (st == null) "…" else {
+                val state = if (st.charging) "Зарядка" else "Батарея"
+                "%.0f мА • %.1f °C • %s".format(st.currentMa, st.tempC, state)
+            },
+        )
+        PowerMetricRow(
+            icon = Icons.Outlined.Schedule,
+            title = "За час",
+            subtitle = if (st == null) "…" else "%.1f мА·ч".format(st.hourMah),
+        )
+        PowerMetricRow(
+            icon = Icons.Outlined.BatteryStd,
+            title = "За сутки",
+            subtitle = if (st == null) "…" else {
+                val pct = if (st.dayPercent > 0f) " • ≈%.0f%% батареи".format(st.dayPercent) else ""
+                "%.1f мА·ч%s".format(st.dayMah, pct)
+            },
+        )
+        PowerMetricRow(
+            icon = Icons.Outlined.Insights,
+            title = "Foreground/Background",
+            subtitle = if (st == null) "…" else "%.0f%%/%.0f%%".format(st.fgShare, 100f - st.fgShare),
+        )
+        PowerMetricRow(
+            icon = Icons.Outlined.Visibility,
+            title = "Экран включён",
+            subtitle = if (st == null) "…" else "%.0f%% времени".format(st.screenShare),
+        )
+        PowerMetricRow(
+            icon = Icons.Outlined.Storage,
+            title = "Данные",
+            subtitle = if (st == null) "…" else {
+                val hours = st.sampleCount / 60 // 1 сэмпл/мин (верхняя граница буфера — 25ч)
+                "${st.sampleCount} сэмплов • ~$hours ч истории"
+            },
+        )
+
+        // ── Кнопка-строка «Обновить» (Refresh — см. импорты #BATTERY-EXEMPT) ──
+        Card(modifier = Modifier.fillMaxWidth().clickable { refreshTick++ }) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.size(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Обновить", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Пересчитать метрики из буфера сэмплов",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // ── Кнопка-строка «Системный расход батареи» (deep-link) ──────
+        // Паттерн PushDiagnosticsCard: Settings.ACTION_APPLICATION_DETAILS_SETTINGS +
+        // package: — экран App info системных настроек.
+        Card(modifier = Modifier.fillMaxWidth().clickable {
+            try {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.parse("package:" + context.packageName))
+                )
+            } catch (e: Exception) {
+                AppLog.w("SettingsScreen", "#POWER-GRAPH: app-details intent failed: " + e.message)
+            }
+        }) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.BatteryAlert, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.size(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Системный расход батареи",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        "Открыть экран Android: траты батареи этим приложением",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * #POWER-GRAPH (2026-12-19): строка метрики — канонический паттерн карточки
+ * вкладки (Icon primary → Spacer 16 → заголовок bodyLarge/Medium + подпись
+ * bodySmall onSurfaceVariant).
+ */
+@Composable
+private fun PowerMetricRow(icon: ImageVector, title: String, subtitle: String) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.size(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * #POWER-GRAPH (2026-12-19): Canvas-график за 24ч — 24 бара мА·ч по часам
+ * (стиль по прецеденту AdminStatsScreenW47 Canvas-чартов, не копипаст).
+ * Авто-масштаб по максимуму часа (защита от 0); нулевой час — полоска 2dp
+ * onSurfaceVariant alpha 0.3; снизу — тонкая baseline. Ось: idx 0 = «24ч
+ * назад», idx 23 = «сейчас» (PowerMonitor.stats — корзины по возрасту сэмпла).
+ */
+@Composable
+private fun PowerHourlyChart(hourly: List<Float>) {
+    val barColor = MaterialTheme.colorScheme.primary
+    val dimColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val maxHour = (hourly.maxOrNull() ?: 0f).coerceAtLeast(0.5f) // защита от 0
+    Box(modifier = Modifier.fillMaxWidth().height(120.dp).padding(horizontal = 16.dp)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val gap = 2.dp.toPx()
+            val barW = size.width / 24f
+            val barWInner = (barW - gap).coerceAtLeast(1f)
+            val availableH = size.height - gap
+            // baseline: тонкая линия onSurfaceVariant по низу графика
+            drawLine(
+                color = dimColor.copy(alpha = 0.4f),
+                start = Offset(0f, size.height - gap / 2f),
+                end = Offset(size.width, size.height - gap / 2f),
+                strokeWidth = 1.dp.toPx(),
+            )
+            for (i in 0..23) {
+                val v = hourly.getOrElse(i) { 0f }
+                val x = i * barW
+                if (v > 0f) {
+                    val h = (v / maxHour * availableH).coerceIn(gap, availableH)
+                    drawRect(
+                        color = barColor.copy(alpha = 0.85f),
+                        topLeft = Offset(x, size.height - gap - h),
+                        size = Size(barWInner, h),
+                    )
+                } else {
+                    // нулевой час — полоска 2dp onSurfaceVariant alpha 0.3
+                    drawRect(
+                        color = dimColor.copy(alpha = 0.3f),
+                        topLeft = Offset(x, size.height - gap - gap),
+                        size = Size(barWInner, gap),
+                    )
+                }
+            }
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("24ч", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("12ч", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("сейчас", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
