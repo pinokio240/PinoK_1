@@ -84,6 +84,8 @@ import re.pinok.data.model.Video
 import re.pinok.ui.theme.SOVATheme
 import re.pinok.util.AppLog
 import re.pinok.util.RequestAllPermissionsEffect
+// #VPN-WARN (2026-12-20): детектор активного VPN-соединения.
+import re.pinok.util.VpnDetector
 
 class MainActivity : ComponentActivity() {
 
@@ -1506,6 +1508,35 @@ class MainActivity : ComponentActivity() {
                             // сессии» — последующий silent re-auth будет держать
                             // этот UI смонтированным (идемпотентно на recompose).
                             SideEffect { mainUiEverShown = true }
+                            // #VPN-WARN (2026-12-20): предупреждение об активном VPN —
+                            // некоторые функции могут быть ограничены самим ВК.
+                            // Проверка выполняется ОДИН раз при первом показе главного
+                            // экрана (LaunchedEffect(Unit)); флаги rememberSaveable
+                            // гарантируют один показ за сессию запуска приложения —
+                            // без реакции на рекомпозиции и onResume.
+                            var showVpnWarning by rememberSaveable { mutableStateOf(false) }
+                            var vpnWarnShownThisSession by rememberSaveable { mutableStateOf(false) }
+                            LaunchedEffect(Unit) {
+                                if (!vpnWarnShownThisSession && VpnDetector.isVpnActive(this@MainActivity)) {
+                                    vpnWarnShownThisSession = true
+                                    showVpnWarning = true
+                                }
+                            }
+                            if (showVpnWarning) {
+                                AlertDialog(
+                                    onDismissRequest = { showVpnWarning = false },
+                                    title = { Text("Обнаружен VPN") },
+                                    text = {
+                                        Text(
+                                            "Обнаружено активное VPN-соединение — " +
+                                                "некоторые функции могут быть ограничены самим ВК.",
+                                        )
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = { showVpnWarning = false }) { Text("Понятно") }
+                                    },
+                                )
+                            }
                             // Task 20: CompositionLocal DI-контракта экранов звонков —
                             // провайдер SovaApp (реализует CallsDependencies).
                             // Этап 3.7-1: рядом провайдер контейнера фото — ЕДИНАЯ
