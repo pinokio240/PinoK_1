@@ -52,6 +52,9 @@ data class PowerStats(
     val charging: Boolean,
     val hourly: List<Float>,
     val sampleCount: Int,
+    /** #UNITS-FIX (2026-12-20): возраст последнего сэмпла в минутах
+     *  (-1 — сэмплов нет); устаревший сэмпл не выдаётся за «Сейчас». */
+    val lastSampleAgeMin: Int,
 )
 
 /**
@@ -63,7 +66,9 @@ data class PowerStats(
  *  - CURRENT_NOW — ток всей БАТАРЕИ (per-app атрибуции в публичных API нет),
  *    плюс OEM-квирки: знак/единицы различаются (Samsung инвертирует и отдаёт
  *    мА) → берём abs() и считаем оценкой, не точной атрибуцией. Часть прошивок
- *    возвращает константный 0 или Long.MIN_VALUE — такие сэмплы пропускаем.
+ *    возвращает константный 0 или Long.MIN_VALUE — такие сэмплы пропускаем,
+ *    как и токи >3А (#UNITS-FIX: квирки единиц завышали интеграл в разы,
+ *    на устройстве пользователя это проявилось как «4687%»).
  *  - На зарядке расход не считаем (plugged != 0 → сэмпл и tail пропускаются).
  *  - #POWER-FIX (2026-12-20): полная ёмкость оценивается как CHARGE_COUNTER /
  *    (level/scale) — CHARGE_COUNTER возвращает ОСТАТОЧНЫЙ заряд (мкА·ч),
@@ -82,6 +87,11 @@ object PowerMonitor {
      *  интервала) — разрыв после смерти процесса не раздувает мА·ч. */
     private const val MAX_DT_MS = 120_000L
     private const val HOUR_MS = 3_600_000L
+
+    /** #UNITS-FIX (2026-12-20): правдоподобный потолок тока разряда — 3 А.
+     *  Токи 0 и >3А — квирки прошивок (константный нуль, единицы в нА и т.п.):
+     *  без фильтра интеграл и проценты улетали в абсурд. */
+    private const val UA_MAX_PLAUSIBLE = 3_000_000
 
     /** #POWER-GRAPH: singleton DataStore на весь процесс (delegate обязан быть object/top-level). */
     private val Context.ds by preferencesDataStore(name = "power_stats")
@@ -123,6 +133,8 @@ object PowerMonitor {
         if (plugged != 0) return // на зарядке расход не считаем
         val tempTenths = sticky.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
         val ua = kotlin.math.abs(cur).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        // #UNITS-FIX: недостоверный ток не пишем в буфер вовсе.
+        if (ua <= 0 || ua > UA_MAX_PLAUSIBLE) return
         // fg: собственный pid в foreground (importance <= IMPORTANCE_FOREGROUND = 100).
         val fg = (ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
             ?.getRunningAppProcesses()
@@ -161,10 +173,14 @@ object PowerMonitor {
             val base = if (chargeCounter == Long.MIN_VALUE || chargeCounter <= 0L) 0f else chargeCounter / 1e6f
             val level = sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) ?: 0
             val scale = sticky?.getIntExtra(BatteryManager.EXTRA_SCALE, 0) ?: 0
-            if (base > 0f && level > 0 && scale > 0) base * scale / level else 0f
+            val full = if (base > 0f && level > 0 && scale > 0) base * scale / level else 0f
+            // #UNITS-FIX: окно правдоподобности ёмкости телефона (~0.5–20 А·ч):
+            // квирк CHARGE_COUNTER в мА·ч вместо мкА·ч давал ~0.004 мА·ч →
+            // «4687%». Вне окна данные недостоверны — процент не показываем (0f).
+            if (full in 500f..20000f) full else 0f
         }
         if (samples.isEmpty()) {
-            return PowerStats(0f, 0f, 0f, 0f, 0f, 0f, tempC, charging, List(24) { 0f }, 0)
+            return PowerStats(-1f, 0f, 0f, 0f, 0f, 0f, tempC, charging, List(24) { 0f }, 0, -1)
         }
         val last = samples.last()
         val dayStart = now - 24 * HOUR_MS
@@ -185,17 +201,22 @@ object PowerMonitor {
             samples24++
             if (cur.fg) fgCount++
             if (cur.screenOn) screenCount++
-            if (cur.ts >= hourStart) hourMah += c
-            dayMah += c
-            val idx = (23 - ((now - cur.ts) / HOUR_MS).toInt()).coerceIn(0, 23)
-            hourly[idx] += c
+            // #UNITS-FIX: энергию копят только правдоподобные токи — мусорные
+            // сэмплы (квирки единиц, legacy-буфер) не завышают мА·ч;
+            // fg/screen-доли считаются независимо от тока.
+            if (cur.ua in 1..UA_MAX_PLAUSIBLE) {
+                if (cur.ts >= hourStart) hourMah += c
+                dayMah += c
+                val idx = (23 - ((now - cur.ts) / HOUR_MS).toInt()).coerceIn(0, 23)
+                hourly[idx] += c
+            }
         }
         // #POWER-FIX (2026-12-20): tail — ток последнего сэмпла, продлённый до
         // now, учитываем во ВСЕХ агрегатах (раньше только в корзине графика —
         // «За час»/«За сутки» отставали от sum(hourly)); на зарядке tail
         // пропускаем (методология: расход на зарядке не считаем).
         val tailDt = (now - last.ts).coerceIn(0L, MAX_DT_MS)
-        if (!charging && last.ts >= dayStart) {
+        if (!charging && last.ts >= dayStart && last.ua in 1..UA_MAX_PLAUSIBLE) {
             val tailC = (last.ua.toLong() * tailDt) / 3.6e9f
             dayMah += tailC
             if (last.ts >= hourStart) {
@@ -207,7 +228,8 @@ object PowerMonitor {
         val fgShare = if (samples24 > 0) fgCount * 100f / samples24 else 0f
         val screenShare = if (samples24 > 0) screenCount * 100f / samples24 else 0f
         return PowerStats(
-            currentMa = last.ua / 1000f,
+            // #UNITS-FIX: мусорный ток не показываем как «Сейчас» (-1 = нет данных).
+            currentMa = if (last.ua in 1..UA_MAX_PLAUSIBLE) last.ua / 1000f else -1f,
             hourMah = hourMah,
             dayMah = dayMah,
             dayPercent = dayPercent,
@@ -217,6 +239,7 @@ object PowerMonitor {
             charging = charging,
             hourly = hourly.toList(),
             sampleCount = samples.size,
+            lastSampleAgeMin = ((now - last.ts).coerceAtLeast(0L) / 60_000L).toInt(),
         )
     }
 

@@ -601,9 +601,11 @@ private fun DoughnutChart(segments: List<StatsChunkParser.Segment>) {
 @Composable
 private fun TimelineChart(points: List<StatsChunkParser.TimePoint>) {
     val pts = points.takeLast(30)
-    val maxY = (pts.maxOfOrNull { it.y } ?: 0.0).coerceAtLeast(1.0)
-    val minY = (pts.minOfOrNull { it.y } ?: 0.0)
-    val range = (maxY - minY).coerceAtLeast(1.0)
+    val maxActual = pts.maxOfOrNull { it.y } ?: 0.0
+    val maxY = maxActual.coerceAtLeast(1.0)
+    // #UNITS-FIX (2026-12-20): ось от 0, а не от minY — при плоской серии
+    // (все точки = максимум) линия рисовалась у НИЗА графика; подпись
+    // «макс» показывала фиктивную 1 вместо 0.
     val lineColor = MaterialTheme.colorScheme.primary
     Canvas(modifier = Modifier.fillMaxWidth().height(120.dp).padding(vertical = 8.dp)) {
         if (pts.size < 2) return@Canvas
@@ -611,7 +613,7 @@ private fun TimelineChart(points: List<StatsChunkParser.TimePoint>) {
         val path = Path()
         pts.forEachIndexed { i, pt ->
             val x = i * dx
-            val norm = ((pt.y - minY) / range).toFloat()
+            val norm = (pt.y / maxY).toFloat().coerceIn(0f, 1f)
             val y = size.height * (1f - norm)
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
@@ -619,7 +621,7 @@ private fun TimelineChart(points: List<StatsChunkParser.TimePoint>) {
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(fmtXAxis(pts.firstOrNull()?.x), style = MaterialTheme.typography.bodySmall)
-        Text("макс ${maxY.toInt()}", style = MaterialTheme.typography.bodySmall)
+        Text("макс ${maxActual.toInt()}", style = MaterialTheme.typography.bodySmall)
         Text(fmtXAxis(pts.lastOrNull()?.x), style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -653,8 +655,12 @@ private fun BarChartView(series: List<StatsChunkParser.BarSeries>) {
             }
         }
     }
+    // #UNITS-FIX (2026-12-20): при 30 категориях подписи не помещались в строку —
+    // показываем каждую N-ю (шаг по количеству, до 8 подписей).
+    val labelStep = ((labels.size + 7) / 8).coerceAtLeast(1)
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        labels.forEach { Text(fmtXAxis(it), style = MaterialTheme.typography.bodySmall) }
+        labels.filterIndexed { i, _ -> i % labelStep == 0 }
+            .forEach { Text(fmtXAxis(it), style = MaterialTheme.typography.bodySmall) }
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
         series.forEachIndexed { si, s ->

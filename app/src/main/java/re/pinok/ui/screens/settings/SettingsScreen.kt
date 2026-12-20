@@ -3402,7 +3402,10 @@ private fun PowerSection(context: android.content.Context) {
             title = "Сейчас",
             subtitle = if (st == null) "…" else {
                 val state = if (st.charging) "Зарядка" else "Батарея"
-                "%.0f мА • %.1f °C • %s".format(st.currentMa, st.tempC, state)
+                // #UNITS-FIX: недостоверный/устаревший сэмпл не выдаём за ток.
+                val age = if (st.lastSampleAgeMin > 5) " • сэмпл ${st.lastSampleAgeMin} мин назад" else ""
+                val cur = if (st.currentMa < 0f) "нет достоверных данных" else "%.0f мА".format(st.currentMa)
+                "$cur • %.1f °C • %s".format(st.tempC, state) + age
             },
         )
         PowerMetricRow(

@@ -245,12 +245,12 @@ object StatsChunkParser {
         if (!el.isJsonPrimitive) return ""
         val raw = el.asString
         if (format == "format_percentage") {
-            // value в сотых долях процента (5350 -> 53.5%) ИЛИ строка "—"
+            // #UNITS-FIX (2026-12-20): контракт VK — value в СОТЫХ долях процента
+            // (5350 -> 53.5%). Эвристика «короткое целое = целые проценты» искажала
+            // значения (535 -> «535%» вместо 5.35%). Не-число («—») — как есть, без %.
             return try {
-                val d = el.asDouble
-                if (d == d.toLong().toDouble() && raw.length <= 3 && raw != "0") "$raw%"
-                else String.format("%.1f%%", d / 100.0)
-            } catch (_: Exception) { "$raw%" }
+                String.format("%.1f%%", el.asDouble / 100.0)
+            } catch (_: Exception) { raw }
         }
         return raw
     }

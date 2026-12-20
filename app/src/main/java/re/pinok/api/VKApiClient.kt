@@ -23464,8 +23464,10 @@ class VKApiClient(
             "sub_section" to subSection,
             "owner_id" to ownerId.toString(),
             "period" to period,
-            "sdate" to sdateMs.toString(),
-            "edate" to edateMs.toString(),
+            // #UNITS-FIX (2026-12-20): VK принимает UNIX-время в СЕКУНДАХ —
+            // отправка мс (1.7e12) давала бессмысленный период и неверные значения.
+            "sdate" to (sdateMs / 1000).toString(),
+            "edate" to (edateMs / 1000).toString(),
         )
         if (!cardId.isNullOrBlank()) args["card_id"] = cardId
         val json = call(
