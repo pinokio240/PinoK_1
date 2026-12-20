@@ -58,10 +58,13 @@ import java.util.concurrent.TimeUnit
  * Clips не имеют hard-expiry на стороне VK (как stories 24h), но мы держим
  * мягкий TTL 7 дней: старые скачивания вычищаются в [evictExpired] при init
  * и периодически. Освобождает место под свежие clips.
+ * #CLIP-DL (2026-12-20): записи с manual=true (ручные загрузки из плеера)
+ * из TTL-эвикции исключены.
  *
  * ## LRU eviction
  * [enforceCacheLimit] удаляет самые старые clips (по `downloadedAt`) пока
  * суммарный размер не уйдёт под лимит. По умолчанию 300 МБ (см. RESEARCH-1).
+ * #CLIP-DL (2026-12-20): записи с manual=true из LRU-эвикции исключены.
  *
  * ## URL-refresh on 403
  * CDN URL clips короткоживущие (~часы). При 403/410 во время загрузки
@@ -243,12 +246,17 @@ object ClipVideoDownloadManager {
      * @param authorAvatar аватар автора (для UI).
      * @param silent       `true` = auto-cache (skip foreground notification).
      *                     Mirror `StoryVideoDownloadManager.enqueueDownload(silent=true)`.
+     * @param manual       #CLIP-DL (2026-12-20): `true` — ручная загрузка из плеера:
+     *                     запись попадает в .meta с manual=true и исключается из
+     *                     TTL- и LRU-автоочистки. Дефолт false — лента клипов
+     *                     ведёт себя как раньше (TTL сохраняется).
      */
     fun enqueueDownload(
         video: Video,
         authorName: String? = null,
         authorAvatar: String? = null,
         silent: Boolean = false,
+        manual: Boolean = false,
     ) {
         ensureInitialized()
         val fileKey = pickBestKey(video.files)
@@ -260,7 +268,7 @@ object ClipVideoDownloadManager {
             AppLog.w(TAG, "enqueueDownload: clip #${video.id} has no downloadable URL (files=$filesCount)")
             return
         }
-        enqueueDownload(video, fileKey, authorName, authorAvatar, silent)
+        enqueueDownload(video, fileKey, authorName, authorAvatar, silent, manual)
     }
 
     /**
@@ -270,6 +278,9 @@ object ClipVideoDownloadManager {
      * @param fileKey один из ключей Video.files: «mp4_1080»/…/«mp4_144»/«mp4_orig»,
      *   «hls»/«hls_fmp4»/«hls_ondemand» (→ сборка через [downloadHls]),
      *   «dash*» (→ явный FAILED с [DASH_FAIL_REASON]).
+     * @param manual #CLIP-DL (2026-12-20): ручная загрузка из плеера (manual=true →
+     *   запись .meta с manual=true, без TTL/LRU-автоочистки). Дефолт false —
+     *   вызовы из ленты клипов не меняют поведение.
      */
     fun enqueueDownload(
         video: Video,
@@ -277,6 +288,7 @@ object ClipVideoDownloadManager {
         authorName: String? = null,
         authorAvatar: String? = null,
         silent: Boolean = false,
+        manual: Boolean = false,
     ) {
         ensureInitialized()
         // DL-C: НЕ `bestPlayUrl` — тот отдаёт .m3u8/.mpd-манифесты как «URL файла»
@@ -291,7 +303,7 @@ object ClipVideoDownloadManager {
             return
         }
         val (url, kind) = src
-        enqueueDownloadInternal(video, url, kind, authorName, authorAvatar, silent)
+        enqueueDownloadInternal(video, url, kind, authorName, authorAvatar, silent, manual)
     }
 
     private fun enqueueDownloadInternal(
@@ -301,6 +313,7 @@ object ClipVideoDownloadManager {
         authorName: String?,
         authorAvatar: String?,
         silent: Boolean,
+        manual: Boolean,
     ) {
         val key = clipKey(video.ownerId, video.id)
         synchronized(this) {
@@ -335,13 +348,13 @@ object ClipVideoDownloadManager {
                 artist = authorName ?: "",
                 ownerId = video.ownerId,
             ))
-            saveMetadata(video, authorName, authorAvatar)
+            saveMetadata(video, authorName, authorAvatar, manual)
         }
         if (!silent) startForegroundService()
 
         val job = scope.launch {
             try {
-                downloadFile(key, video, authorName, authorAvatar, url, kind)
+                downloadFile(key, video, authorName, authorAvatar, url, kind, manual)
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -441,6 +454,9 @@ object ClipVideoDownloadManager {
         val snapshot = _downloads.value.toMap()
         for ((key, _) in snapshot) {
             val meta = loadMetadata(key) ?: continue
+            // #CLIP-DL (2026-12-20): ручные загрузки из плеера (manual=true) TTL
+            // не проходят — автоудаление их не трогает.
+            if (meta.manual) continue
             if (meta.downloadedAt + CLIP_TTL_MS < now) {
                 AppLog.i(TAG, "evictExpired: $key expired (downloaded ${java.util.Date(meta.downloadedAt)})")
                 // Парсим ownerId/videoId из ключа "c_${ownerId}_${videoId}".
@@ -481,6 +497,9 @@ object ClipVideoDownloadManager {
             // DL-C: файл может быть .ts (HLS-результат).
             val file = localCacheFile(key) ?: continue
             val meta = loadMetadata(key)
+            // #CLIP-DL (2026-12-20): manual-записи из LRU-эвикции исключены
+            // (место занимают, но не удаляются автоматически).
+            if (meta?.manual == true) continue
             cached += Cached(key, ownerId, videoId, meta?.downloadedAt ?: file.lastModified(), file.length())
             totalSize += file.length()
         }
@@ -603,6 +622,7 @@ object ClipVideoDownloadManager {
         authorAvatar: String?,
         initialUrl: String,
         initialKind: String,
+        manual: Boolean,
     ) {
         val videoId = video.id
         val ownerId = video.ownerId
@@ -639,7 +659,7 @@ object ClipVideoDownloadManager {
                     ext = "mp4"
                     finalizeTempFile(tempFile, key, ext)
                 }
-                saveMetadata(video, authorName, authorAvatar)
+                saveMetadata(video, authorName, authorAvatar, manual)
                 updateState(key, DownloadState(
                     trackId = videoId,
                     status = DownloadStatus.COMPLETED,
@@ -1038,6 +1058,8 @@ object ClipVideoDownloadManager {
 
     private fun refreshFromDisk() {
         val map = mutableMapOf<String, DownloadState>()
+        // #CLIP-DL (2026-12-20): счётчик manual-записей (восстановленных из .meta).
+        var manualCount = 0
         downloadDir.listFiles()?.forEach { file ->
             // DL-C: .mp4 (прогрессивные) или .ts (HLS→MPEG-TS результат).
             if (file.extension == "mp4" || file.extension == "ts") {
@@ -1052,6 +1074,11 @@ object ClipVideoDownloadManager {
                 val ownerId = ownerIdStr.toLongOrNull() ?: return@forEach
                 val videoId = videoIdStr.toLongOrNull() ?: return@forEach
                 val meta = loadMetadata(name)
+                // #CLIP-DL (2026-12-20): manual восстанавливается из .meta тем же
+                // путём loadMetadata, что и остальные поля меты. В DownloadState
+                // поля нет — evictExpired/enforceCacheLimit читают флаг напрямую
+                // из .meta через loadMetadata(key), поэтому переживает рестарт.
+                if (meta?.manual == true) manualCount++
                 map[name] = DownloadState(
                     trackId = videoId,
                     status = DownloadStatus.COMPLETED,
@@ -1063,7 +1090,7 @@ object ClipVideoDownloadManager {
             }
         }
         _downloads.value = map
-        AppLog.i(TAG, "Loaded ${map.size} existing clip video downloads from disk")
+        AppLog.i(TAG, "Loaded ${map.size} existing clip video downloads from disk (manual: $manualCount)")
     }
 
     // ─── Metadata persistence ───────────────────────────────────────
@@ -1087,13 +1114,19 @@ object ClipVideoDownloadManager {
         val accessKey: String? = null,
         val downloadedAt: Long = 0,
         val fileSize: Long = 0,
+        // #CLIP-DL (2026-12-20): ручная загрузка из плеера — true → запись исключена
+        // из TTL- и LRU-автоочистки. Парсер .meta — Gson: старые файлы без поля
+        // десериализуются как false (примитив boolean) — ленточные клипы остаются
+        // под TTL, как раньше.
+        val manual: Boolean = false,
     )
 
-    private fun saveMetadata(video: Video, authorName: String?, authorAvatar: String?) {
+    private fun saveMetadata(video: Video, authorName: String?, authorAvatar: String?, manual: Boolean = false) {
         try {
             val key = clipKey(video.ownerId, video.id)
             val metaFile = File(downloadDir, "$key.meta")
             val now = System.currentTimeMillis()
+            // #CLIP-DL (2026-12-20): manual пишется в .meta — переживёт рестарт.
             val meta = ClipVideoMeta(
                 ownerId = video.ownerId,
                 videoId = video.id,
@@ -1106,6 +1139,7 @@ object ClipVideoDownloadManager {
                 accessKey = video.accessKey,
                 downloadedAt = now,
                 fileSize = localCacheFile(key)?.length() ?: 0L,
+                manual = manual,
             )
             val json = com.google.gson.Gson().toJson(meta)
             metaFile.writeText(json)

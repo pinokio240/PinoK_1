@@ -81,6 +81,8 @@ import re.pinok.data.model.DownloadState
 import re.pinok.data.model.DownloadStatus
 import re.pinok.data.model.Video
 import re.pinok.media.VideoDownloadManager
+// #CLIP-DL (2026-12-20): клип из каталога — в ClipVideoDownloadManager (вкладка «Клипы»).
+import re.pinok.media.ClipVideoDownloadManager
 import re.pinok.ui.components.ScrollToTopFab
 import re.pinok.ui.navigation.ScreenTopBar
 import re.pinok.util.AppLog
@@ -1369,7 +1371,17 @@ fun VideoScreen(
             VideoDownloadSheet(
                 video = qv,
                 onDismiss = { showQualitySheet = false },
-                onPick = { VideoDownloadManager.enqueueDownload(qv, it) },
+                onPick = { fileKey ->
+                    // #CLIP-DL (2026-12-20): ветвление как в плеере. Клип (isClip)
+                    // → ClipVideoDownloadManager с manual=true (вкладка «Клипы»,
+                    // без TTL/LRU-автоочистки); для обычных видео каталога isClip
+                    // обычно false — прежний путь в VideoDownloadManager.
+                    if (qv.isClip) {
+                        ClipVideoDownloadManager.enqueueDownload(video = qv, fileKey = fileKey, manual = true)
+                    } else {
+                        VideoDownloadManager.enqueueDownload(qv, fileKey)
+                    }
+                },
             )
         }
     }

@@ -209,6 +209,8 @@ import re.pinok.data.model.VideoQuality
 import re.pinok.data.model.UserProfile
 // DL-D (Wave 2) #VIDEO-DOWNLOAD-SHEET: probeSize — размеры mp4-опций в шторке «Скачать».
 import re.pinok.media.HlsDownloadSupport
+// #CLIP-DL (2026-12-20): клип из плеера качается в ClipVideoDownloadManager (вкладка «Клипы»).
+import re.pinok.media.ClipVideoDownloadManager
 import re.pinok.media.PlayerConnection
 import re.pinok.media.VideoDownloadManager
 import re.pinok.media.VideoPlayerConfig
@@ -681,7 +683,17 @@ fun VideoPlayerScreen(
 
     val downloads by VideoDownloadManager.downloads.collectAsState()
     val videoKey = VideoDownloadManager.videoKey(video.ownerId, video.id)
-    val downloadState = downloads[videoKey]
+    // #CLIP-DL (2026-12-20): если открыт клип — статус/прогресс берём из
+    // ClipVideoDownloadManager (клип качается во вкладку «Клипы»), иначе —
+    // из VideoDownloadManager как раньше. Единая точка downloadState — работают
+    // прогресс-бар, бейдж «Офлайн», иконка скачивания и тосты меню без правок ниже.
+    val clipDownloads by ClipVideoDownloadManager.downloads.collectAsState()
+    val clipDownloadState = if (video.isClip) {
+        clipDownloads[ClipVideoDownloadManager.clipKey(video.ownerId, video.id)]
+    } else {
+        null
+    }
+    val downloadState = clipDownloadState ?: downloads[videoKey]
     val isDownloaded = downloadState?.isCompleted == true
 
     // ── Player state ───────────────────────────────────────────────
@@ -3010,7 +3022,13 @@ fun VideoPlayerScreen(
                     if (currentQualityUrl != null) {
                         IconButton(onClick = {
                             if (downloadState != null && downloadState.status != DownloadStatus.FAILED) {
-                                VideoDownloadManager.removeDownload(resolvedVideo.ownerId, resolvedVideo.id)
+                                // #CLIP-DL (2026-12-20): удаление — в менеджер-источник
+                                // записи (клип → ClipVideoDownloadManager.removeDownload).
+                                if (video.isClip) {
+                                    ClipVideoDownloadManager.removeDownload(resolvedVideo.ownerId, resolvedVideo.id)
+                                } else {
+                                    VideoDownloadManager.removeDownload(resolvedVideo.ownerId, resolvedVideo.id)
+                                }
                             } else {
                                 // DL-D (Wave 2): шторка выбора качества вместо
                                 // немедленной закачки top-качества.
@@ -4108,7 +4126,21 @@ fun VideoPlayerScreen(
             VideoDownloadSheet(
                 video = qv,
                 onDismiss = { showQualitySheet = false },
-                onPick = { VideoDownloadManager.enqueueDownload(qv, it) },
+                onPick = { fileKey ->
+                    // #CLIP-DL (2026-12-20): клип из плеера → ClipVideoDownloadManager
+                    // (manual=true — запись в .meta с manual=true, TTL/LRU её не удаляют,
+                    // попадает во вкладку «Клипы»); обычное видео — как раньше
+                    // в VideoDownloadManager. Выбор качества (fileKey) сохранён.
+                    if (qv.isClip) {
+                        ClipVideoDownloadManager.enqueueDownload(
+                            video = qv,
+                            fileKey = fileKey,
+                            manual = true,
+                        )
+                    } else {
+                        VideoDownloadManager.enqueueDownload(qv, fileKey)
+                    }
+                },
             )
         }
     }
