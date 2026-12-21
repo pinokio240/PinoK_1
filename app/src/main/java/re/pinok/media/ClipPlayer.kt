@@ -200,7 +200,13 @@ class ClipPlayer(
         // web-сессия клипов (HAR) шлёт Referer и Origin ОБА как https://m.vk.ru.
         val refererProps = mapOf("Referer" to "https://m.vk.ru/", "Origin" to "https://m.vk.ru")
         val httpFactory: DataSource.Factory = try {
-            OkHttpDataSource.Factory(httpClient)
+            // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего
+            // httpClient больше не рвёт клипы. Fallback — внедрённый httpClient.
+            val mediaClient = (context.applicationContext as? re.pinok.SovaApp)
+                ?.takeIf { it::mediaHttpClient.isInitialized }
+                ?.mediaHttpClient
+                ?: httpClient
+            OkHttpDataSource.Factory(mediaClient)
                 .setUserAgent(vkUserAgent)
                 .setDefaultRequestProperties(refererProps)
         } catch (e: Exception) {

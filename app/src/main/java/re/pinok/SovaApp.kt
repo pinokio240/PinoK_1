@@ -133,6 +133,18 @@ class SovaApp : Application(), SingletonImageLoader.Factory, CallsDependencies, 
     lateinit var imageHttpClient: OkHttpClient
         private set
 
+    /** #MEDIA-NET (2026-12-21): ИЗОЛИРОВАННЫЙ клиент для медиа-датасорсов
+     *  (OkHttpDataSource видео/аудио/клипов/stories/voice). Свой Dispatcher —
+     *  на него НИКТО не вызывает cancelAll: раньше все медиа ходили через
+     *  общий httpClient, и SovaApp на реальной потере сети делал
+     *  httpClient.dispatcher.cancelAll() — рвал HLS/MP4-трансферы плеера.
+     *  VkCookieJar обязателен: VK CDN требует remixsid/remixstid для
+     *  приватных видео (P0.10 #VIDEO-CDN-COOKIES). Таймауты шире дефолта —
+     *  длинные HLS-сегменты на медленном мобайле. Инициализируется вместе
+     *  с httpClient в onCreate — до любого плеера. */
+    lateinit var mediaHttpClient: OkHttpClient
+        private set
+
     override lateinit var apiClient: VKApiClient
 
     /**
@@ -1538,6 +1550,30 @@ class SovaApp : Application(), SingletonImageLoader.Factory, CallsDependencies, 
             // Должен быть ПОСЛЕДНИМ application interceptor — работает с финальным
             // request после away-bypass/ad-block преобразований.
             .addInterceptor(NetworkInterceptors.NetworkRetryInterceptor())
+            .build()
+
+        // #MEDIA-NET (2026-12-21): изолированный клиент для медиа — свой
+        // Dispatcher, на который НИКТО не зовёт cancelAll. Раньше все
+        // медиа-датасорсы ходили через общий httpClient, и SovaApp при полной
+        // потере сети (#NET-GRACE, onNetworkLost) делал
+        // httpClient.dispatcher.cancelAll() — рвал HLS/MP4-трансферы плеера.
+        // Интерсепторы API (AwayBypass/AdBlock/StaleConnection/NetworkRetry)
+        // не нужны CDN-запросам: retryOnConnectionFailure(true) покрывает
+        // stale-connections, Referer/Origin/UA задаются на уровне
+        // OkHttpDataSource.Factory в местах использования.
+        mediaHttpClient = OkHttpClient.Builder()
+            // Свой Dispatcher явно: cancelAll у общего httpClient медиа не задевает.
+            .dispatcher(okhttp3.Dispatcher())
+            // VkCookieJar обязателен: VK CDN требует remixsid/remixstid для
+            // приватных видео (P0.10 #VIDEO-CDN-COOKIES).
+            .cookieJar(re.pinok.mods.network.VkCookieJar(exchangeStorage))
+            // Таймауты шире дефолта OkHttp — длинные HLS-сегменты на медленном мобайле.
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
             .build()
 
         // #IMAGE-FAST-LOAD: отдельный клиент для картинок (без ретраев, свой пул).

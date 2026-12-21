@@ -95,6 +95,29 @@ object VideoPlaybackBus {
         }
     }
 
+    /** #FOCUS-GUARD (2026-12-21): видео активно играет (передний план ИЛИ фон через
+     *  VideoPlaybackService). Пока true — авто-возобновление музыки
+     *  (мини-плеер, lock-screen, гарнитура) блокируется в PlayerConnection и
+     *  PlayerService: у обоих плееров handleAudioFocus=true, перманентный
+     *  AUDIOFOCUS_LOSS media3 не авторезюмит — музыка перманентно убила бы
+     *  фоновое видео. playWhenReady=false (пауза, в т.ч. после фокус-лосса)
+     *  → гвард НЕ мешает музыке. */
+    fun isVideoActivelyPlaying(): Boolean {
+        val p = playerRef
+        return p != null && p.playWhenReady &&
+            p.playbackState != androidx.media3.common.Player.STATE_IDLE &&
+            p.playbackState != androidx.media3.common.Player.STATE_ENDED
+    }
+
+    /** #FOCUS-RESUME (2026-12-21): видео встало на паузу из-за ПЕРМАНЕНТНОГО
+     *  AUDIOFOCUS_LOSS (audio focus захвачен музыкой/звонком/навигатором).
+     *  true → при возврате приложения в foreground (ON_START) экран
+     *  авторезюмит видео, если музыка не играет. Сбрасывается: любое
+     *  возобновление, пользовательская пауза, пауза по другой причине,
+     *  релиз плеера. */
+    @Volatile
+    var focusLostPaused: Boolean = false
+
     /** #VIDEO-BG-KEEP: жива ли сейчас композиция видео-экрана (экран-владелец). */
     @Volatile
     internal var screenAttached: Boolean = false
@@ -148,6 +171,16 @@ object VideoPlaybackBus {
             } catch (e: Exception) {
                 AppLog.w("VideoPlaybackBus", "onPlayerReady: previous release failed: ${e.message}")
             }
+        }
+        // #FOCUS-FIX (2026-12-21): флаг фокус-лосс-паузы привязан к ИНСТАНСУ
+        // плеера: подмена на ДРУГОЙ инстанс (или восстановление после
+        // clearLivePlayer/release) — сброс, иначе новое видео могло бы
+        // авторезюмиться при следующем ON_START, хотя его пауза не была
+        // фокус-лоссом. Переиспользование ТОГО ЖЕ инстанса (livePlayerFor,
+        // #VIDEO-BG-KEEP) — флаг сохраняется, авто-резюм после AUDIOFOCUS_LOSS
+        // переживает пересоздание активити.
+        if (previous == null || previous !== player) {
+            focusLostPaused = false
         }
         playerRef = player
         mediaTitle = if (title.isBlank()) "Видео" else title
@@ -282,6 +315,7 @@ object VideoPlaybackBus {
         serviceRunning = false
         playerRef = null
         screenAttached = false
+        focusLostPaused = false // #FOCUS-RESUME (2026-12-21): плеер умер — флаг не должен пережить релиз
         AppLog.d("VideoPlaybackBus", "onPlayerReleased: bus cleared")
     }
 

@@ -458,7 +458,7 @@ fun StoryViewerScreen(
             // P0.10 (Task 20): DefaultHttpDataSource НЕ отправляет cookies автоматически —
             // VK CDN для stories-видео (sun9-XX.userapi.com) требует remixsid/remixstid/
             // remixstlid (антифрод-куки), без них mp4-URL возвращает HTTP 400. Перешли на
-            // OkHttpDataSource.Factory(SovaApp.httpClient) — OkHttpClient содержит
+            // #MEDIA-NET (2026-12-21): OkHttpDataSource.Factory(SovaApp.mediaHttpClient) — OkHttpClient содержит
             // VkCookieJar, подставляющий живой VK cookie-set в исходящие запросы.
             // Образец: PlayerService.kt:371-400 (audio), VideoPlayerScreen.kt:802 (video).
             // Fallback на DefaultHttpDataSource если SovaApp ещё не инициализирован.
@@ -468,9 +468,10 @@ fun StoryViewerScreen(
             // OK CDN может принимать любой Referer.
             val refererProps = mapOf("Referer" to "https://m.vk.ru/", "Origin" to "https://vk.ru")
             val appCtx = context.applicationContext as? SovaApp
-            val httpFactory = if (appCtx != null) {
+            // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего httpClient больше не рвёт stories-стрим.
+            val httpFactory = if (appCtx != null && appCtx::mediaHttpClient.isInitialized) {
                 try {
-                    OkHttpDataSource.Factory(appCtx.httpClient)
+                    OkHttpDataSource.Factory(appCtx.mediaHttpClient)
                         .setUserAgent(vkUa)
                         .setDefaultRequestProperties(refererProps)
                 } catch (e: Exception) {

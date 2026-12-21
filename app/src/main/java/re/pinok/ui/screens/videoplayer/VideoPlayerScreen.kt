@@ -1595,7 +1595,7 @@ fun VideoPlayerScreen(
             // автоматически — VK CDN для приватных/канальных видео требует remixsid/
             // remixstid/remixstlid (антифрод-куки), без них mp4-URL видео из каналов
             // возвращает HTTP 400 (ERROR_CODE_IO_BAD_HTTP_STATUS). Перешли на
-            // OkHttpDataSource.Factory(SovaApp.httpClient) — OkHttpClient содержит
+            // #MEDIA-NET (2026-12-21): OkHttpDataSource.Factory(SovaApp.mediaHttpClient) — OkHttpClient содержит
             // VkCookieJar, который подставляет живой VK cookie-set (из WebView
             // CookieManager) в исходящие запросы на vk.com/vk.ru. Образец:
             // PlayerService.kt:371-400 (audio-плеер). Fallback на DefaultHttpDataSource
@@ -1604,10 +1604,11 @@ fun VideoPlayerScreen(
             // access-control-allow-origin) и Referer: m.vk.ru — без Origin CDN
             // отвечает HTTP 400 / HTML-страницей вместо медиа.
             val refererProps = mapOf("Referer" to "https://m.vk.ru/", "Origin" to "https://vk.ru")
+            // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего httpClient больше не рвёт видео-стрим.
             val app = context.applicationContext as? SovaApp
-            val httpFactory = if (app != null) {
+            val httpFactory = if (app != null && app::mediaHttpClient.isInitialized) {
                 try {
-                    OkHttpDataSource.Factory(app.httpClient)
+                    OkHttpDataSource.Factory(app.mediaHttpClient)
                         .setUserAgent(vkUa)
                         .setDefaultRequestProperties(refererProps)
                 } catch (e: Exception) {
@@ -2116,6 +2117,23 @@ fun VideoPlayerScreen(
                             if (playing) hasStarted = true
                         }
                     })
+                    // #FOCUS-RESUME (2026-12-21): отслеживаем паузу из-за перманентного
+                    // AUDIOFOCUS_LOSS. Перманентный лосс media3 обрабатывает как
+                    // playWhenReady=false с причиной PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+                    // и НЕ авторезюмит — вот почему видео умирало до конца сессии.
+                    // Однострочная семантика: флаг true ТОЛЬКО для фокус-лосс-паузы;
+                    // любая другая пауза (пользователь, гарнитура, код) или любое
+                    // возобновление сбрасывают флаг.
+                    addListener(object : Player.Listener {
+                        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                            VideoPlaybackBus.focusLostPaused =
+                                !playWhenReady &&
+                                    reason == androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+                            if (VideoPlaybackBus.focusLostPaused) {
+                                AppLog.i(TAG, "#FOCUS-RESUME: paused by AUDIOFOCUS_LOSS — auto-resume scheduled on ON_START")
+                            }
+                        }
+                    })
                     AppLog.i(TAG, "ExoPlayer created for video #${resolvedVideo.id} url=$url")
                 }
             }
@@ -2529,6 +2547,21 @@ fun VideoPlayerScreen(
                         }
                         if (autoplayEnabled && livePlayWhenReady) {
                             exoPlayer.playWhenReady = true
+                        } else if (
+                            VideoPlaybackBus.focusLostPaused &&
+                            VideoPlaybackBus.playerRef === exoPlayer &&
+                            !PlayerConnection.isMusicPlaying()
+                        ) {
+                            // #FOCUS-RESUME (2026-12-21): пауза была только из-за
+                            // перманентного AUDIOFOCUS_LOSS. Возврат в foreground —
+                            // перезапрашиваем фокус через playWhenReady=true (media3
+                            // AudioFocusManager сам делает re-request при
+                            // handleAudioFocus=true). Если пользователь успел сознательно
+                            // запустить музыку, пока видео стояло — НЕ отбираем фокус:
+                            // видео остаётся на паузе, флаг снимается при ручном play.
+                            VideoPlaybackBus.focusLostPaused = false
+                            exoPlayer.playWhenReady = true
+                            AppLog.i(TAG, "#FOCUS-RESUME: video auto-resumed after AUDIOFOCUS_LOSS (music not playing)")
                         }
                         // W30-STABILITY: восстановление после STOP — reapplied
                         // сохранённый rate (на некоторых устройствах пересборка

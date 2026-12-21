@@ -410,11 +410,18 @@
         </service>
 
         <!-- W30-3 #VIDEO-BG-PLAYER: фоновое воспроизведение видео без картинки
-             (аудио + MediaSession, кнопки «±N сек» на lock-screen, шаг из настроек). -->
+             (аудио + MediaSession, кнопки «±N сек» на lock-screen, шаг из настроек).
+             #SESSION-INTENT (2026-12-21): intent-filter как у музыкального
+             PlayerService — внешние MediaController (Bluetooth, гарнитура,
+             системные media-кнопки) видят видео-сессию. -->
         <service
             android:name=".service.VideoPlaybackService"
             android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
 
         <!--
           MusicDownloadService — foreground-сервис уведомлений для загрузки музыки.

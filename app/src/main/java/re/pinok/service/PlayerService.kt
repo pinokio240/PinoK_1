@@ -373,6 +373,16 @@ class PlayerService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo
         ): ListenableFuture<MediaItemsWithStartPosition> {
+            // #FOCUS-GUARD (2026-12-21): системное авто-возобновление музыки
+            // (lock-screen плеер, гарнитура, Bluetooth) при играющем фоновом
+            // видео отбирает аудио-фокус — видео умирает перманентно.
+            // failedResumptionFuture — задокументированный дефолт Media3
+            // («открыть приложение»), безвреден. Пока видео на паузе —
+            // гвард пропускает возобновление музыки как раньше.
+            if (re.pinok.service.VideoPlaybackBus.isVideoActivelyPlaying()) {
+                AppLog.i("PlayerService", "#FOCUS-GUARD: music resumption blocked — background video is playing")
+                return failedResumptionFuture("background video playing")
+            }
             AppLog.i("PlayerService", "onPlaybackResumption: rebuilding last track from SovaPrefs (#AUDIO-BG)")
             val prefs = try {
                 re.pinok.SovaApp.get().prefs
@@ -474,15 +484,17 @@ class PlayerService : MediaSessionService() {
         // Пытаемся получить OkHttpClient из SovaApp; если контекст ещё не
         // инициализирован (краш-репорт на ранних устройствах) — fallback
         // на стандартный DefaultHttpDataSource с UA "VKAndroidApp/...".
+        // #MEDIA-NET (2026-12-21): изолированный клиент со своим Dispatcher — cancelAll
+        // общего httpClient при потере сети больше не рвёт аудио/HLS-трансферы сервиса.
         val app = applicationContext as? SovaApp
-        if (app != null) {
+        if (app != null && app::mediaHttpClient.isInitialized) {
             try {
-                val okHttp = app.httpClient
+                val okHttp = app.mediaHttpClient
                 // #64: OkHttpDataSource.Factory в media3 1.8.0 НЕ имеет
                 // setAllowCrossProtocolRedirects (этот метод только на
                 // DefaultHttpDataSource.Factory). http→https редиректы OkHttp
-                // обрабатывает нативно — SovaApp.httpClient уже сконфигурирован
-                // с .followRedirects(true).followSslRedirects(true) (SovaApp.kt:107-108),
+                // обрабатывает нативно — mediaHttpClient тоже сконфигурирован
+                // с .followRedirects(true).followSslRedirects(true) (#MEDIA-NET, SovaApp.kt),
                 // так что отдельный флаг на datasource не нужен.
                 val httpFactory = OkHttpDataSource.Factory(okHttp)
                     .setUserAgent(re.pinok.util.VkUserAgent.get(app))

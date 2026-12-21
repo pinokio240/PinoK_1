@@ -9,11 +9,15 @@ import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSession.MediaItemsWithStartPosition
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
@@ -99,6 +103,52 @@ class VideoPlaybackService : MediaSessionService() {
             VideoPlaybackBus.updatePosition(pos, p.duration.coerceAtLeast(0L), false, key)
             AppLog.i("VideoPlaybackService", "#POS-SAVE-SERVICE: saved $pos ms (key=$key)")
         }
+    }
+
+    /** #SESSION-INTENT (2026-12-21): сохранить «последнее видео» в SovaPrefs —
+     *  аналог #AUDIO-BG у музыки. Вызывается при смерти сервиса (onDestroy,
+     *  onTaskRemoved) ДО релиза плеера: source = текущий URI item, либо
+     *  VideoPlaybackBus.videoUrl (запасной путь), позиция — из плеера или
+     *  sharedPositionMs. runBlocking — короткая операция (DataStore
+     *  in-memory cache), паттерн PlayerService.onPlaybackResumption. */
+    private fun saveLastVideoIfNeeded() {
+        val bus = VideoPlaybackBus
+        val player = bus.playerRef
+        val source = player?.currentMediaItem?.localConfiguration?.uri?.toString().takeUnless { it.isNullOrBlank() }
+            ?: bus.videoUrl.takeUnless { it.isBlank() }
+            ?: return
+        val pos = player?.currentPosition ?: bus.sharedPositionMs
+        val key = bus.sharedPositionKey
+        try {
+            kotlinx.coroutines.runBlocking {
+                SovaApp.get().prefs.saveVideoLastTrack(
+                    source = source,
+                    title = bus.mediaTitle,
+                    positionMs = pos.coerceAtLeast(0L),
+                    key = key,
+                )
+            }
+            // Синхронизируем PlaybackPositionStore — восстановление на экране
+            // читает ИМЕННО его (позиция не потеряется при рестарте экрана).
+            if (key.isNotBlank() && pos > 0L) {
+                re.pinok.media.PlaybackPositionStore.savePosition(key, pos)
+                re.pinok.media.PlaybackPositionStore.flush()
+            }
+            AppLog.i("VideoPlaybackService", "#SESSION-INTENT: last video saved — key=$key pos=${pos}ms")
+        } catch (e: Exception) {
+            AppLog.w("VideoPlaybackService", "#SESSION-INTENT: save failed: ${e.message}")
+        }
+    }
+
+    /** #SESSION-INTENT (2026-12-21): failed future — задокументированный дефолт
+     *  Media3 при restore-провале: открыть приложение (session activity).
+     *  Паттерн PlayerService.failedResumptionFuture — пустой список
+     *  MediaItemsWithStartPosition невалиден, потому failed future, не пустой. */
+    private fun failedResumption(reason: String): ListenableFuture<MediaItemsWithStartPosition> {
+        AppLog.w("VideoPlaybackService", "#SESSION-INTENT: resumption declined — $reason")
+        return Futures.immediateFailedFuture(
+            IllegalStateException("video resumption: $reason")
+        )
     }
 
     companion object {
@@ -396,13 +446,71 @@ class VideoPlaybackService : MediaSessionService() {
                 else -> Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
             }
         }
+
+        /**
+         * #SESSION-INTENT (2026-12-21): видео-зеркало #AUDIO-BG у музыки
+         * (PlayerService.onPlaybackResumption). Override метода
+         * MediaSession.Callback — в Media3 1.x onPlaybackResumption существует
+         * ТОЛЬКО на Callback, не на MediaSessionService. ОГРАНИЧЕНИЕ
+         * (осознанное, минимальный скоуп) — см. inline-комментарий ниже:
+         * playerRef null → failed future, сервис-собственный плеер не создаём.
+         */
+        override fun onPlaybackResumption(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): ListenableFuture<MediaItemsWithStartPosition> {
+            // #SESSION-INTENT (2026-12-21): восстановление последнего видео по
+            // медиакнопке/уведомлению, когда сервис жив, плеер жив, но item
+            // пуст. Если playerRef null — процесс умер вместе с экраном:
+            // сервис-собственный плеер НЕ создаём (модель владения
+            // #VIDEO-BG-KEEP не трогаем), failed future = дефолт Media3
+            // «открыть приложение».
+            val bus = VideoPlaybackBus
+            val player = bus.playerRef
+                ?: return failedResumption("no live player after process death")
+            if (player.currentMediaItem != null) {
+                return failedResumption("player already has item — not a resumption case")
+            }
+            val last = try {
+                kotlinx.coroutines.runBlocking { SovaApp.get().prefs.videoLastTrack() }
+            } catch (e: Exception) {
+                return failedResumption("prefs read failed: ${e.message}")
+            }
+            if (last == null || last.source.isBlank()) {
+                return failedResumption("no saved last video")
+            }
+            val mime = if (last.source.contains("m3u8", ignoreCase = true)) {
+                MimeTypes.APPLICATION_M3U8
+            } else {
+                null
+            }
+            val item = MediaItem.Builder()
+                .setMediaId("video_last")
+                .setUri(android.net.Uri.parse(last.source))
+                .also { b -> mime?.let { b.setMimeType(it) } }
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(last.title)
+                        .build()
+                )
+                .build()
+            val startPos = last.positionMs.coerceAtLeast(0L)
+            AppLog.i("VideoPlaybackService", "#SESSION-INTENT: resuming last video — key=${last.key} pos=${startPos}ms")
+            return Futures.immediateFuture(MediaItemsWithStartPosition(listOf(item), 0, startPos))
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        // #SESSION-INTENT (2026-12-21): сохраняем «последнее видео» САМЫМ ПЕРВЫМ
+        // действием — до любых release/stopSelf: последний шанс зафиксировать
+        // source/позицию перед смертью сервиса. runBlocking внутри — короткая
+        // операция (DataStore in-memory cache), паттерн #AUDIO-BG.
+        saveLastVideoIfNeeded()
         // Паттерн PlayerService: свайп приложения из recents — если видео НЕ играет,
-        // сервис не нужен. suspend collect'ов тут нет, поэтому без runBlocking.
+        // сервис не нужен. suspend collect'ов тут нет (единственный runBlocking —
+        // внутри saveLastVideoIfNeeded выше, короткая запись DataStore).
         val player: ExoPlayer? = VideoPlaybackBus.playerRef
         val playing = player != null && player.isPlaying
         if (!playing) {
@@ -413,6 +521,10 @@ class VideoPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        // #SESSION-INTENT (2026-12-21): сохраняем «последнее видео» САМЫМ ПЕРВЫМ
+        // действием — ДО снятия listener'ов и release сессии/плеера: сейчас
+        // currentPosition ещё валиден.
+        saveLastVideoIfNeeded()
         AppLog.i("VideoPlaybackService", "onDestroy")
         // #LOCK-PAUSE-STOP (2026-12-15): снимаем pause-stop listener ДО релиза
         // сессии/плеера — иначе повторный stopSelf/callback при release.

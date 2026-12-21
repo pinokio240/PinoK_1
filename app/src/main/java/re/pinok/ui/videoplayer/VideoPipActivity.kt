@@ -510,7 +510,7 @@ class VideoPipActivity : ComponentActivity() {
         // P0.10 (Task 20): DefaultHttpDataSource НЕ отправляет cookies автоматически —
         // VK CDN для приватных/канальных видео требует remixsid/remixstid/remixstlid
         // (антифрод-куки), без них mp4-URL возвращает HTTP 400. Перешли на
-        // OkHttpDataSource.Factory(SovaApp.httpClient) — OkHttpClient содержит
+        // #MEDIA-NET (2026-12-21): OkHttpDataSource.Factory(SovaApp.mediaHttpClient) — OkHttpClient содержит
         // VkCookieJar, подставляющий живой VK cookie-set в исходящие запросы.
         // Образец: PlayerService.kt:371-400 (audio), VideoPlayerScreen.kt:802 (video).
         // Fallback на DefaultHttpDataSource если SovaApp ещё не инициализирован.
@@ -520,9 +520,10 @@ class VideoPipActivity : ComponentActivity() {
         // OK CDN может принимать любой Referer.
         val refererProps = mapOf("Referer" to "https://m.vk.ru/", "Origin" to "https://vk.ru")
         val app = applicationContext as? SovaApp
-        val httpFactory = if (app != null) {
+        // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего httpClient больше не рвёт PiP-видео.
+        val httpFactory = if (app != null && app::mediaHttpClient.isInitialized) {
             try {
-                OkHttpDataSource.Factory(app.httpClient)
+                OkHttpDataSource.Factory(app.mediaHttpClient)
                     .setUserAgent(ua)
                     .setDefaultRequestProperties(refererProps)
             } catch (e: Exception) {

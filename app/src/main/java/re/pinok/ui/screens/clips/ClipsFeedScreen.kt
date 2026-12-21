@@ -392,14 +392,16 @@ private fun ClipPlayerItem(
         } else {
             try {
                 val app = context.applicationContext as? SovaApp
-                if (app == null) {
+                if (app == null || !app::mediaHttpClient.isInitialized) {
+                    // #MEDIA-NET (2026-12-21): без изолированного клиента — legacy fallback (DefaultHttpDataSource).
                     AppLog.w(TAG, "ClipPlayer: SovaApp not initialized — legacy fallback")
                     null
                 } else {
                     val vkUa = VkUserAgent.get(app)
                     val cp = ClipPlayer(
                         context = app,
-                        httpClient = app.httpClient,
+                        // #MEDIA-NET (2026-12-21): отдаём изолированный клиент — его же берёт ClipPlayer.buildMediaSourceFactory.
+                        httpClient = app.mediaHttpClient,
                         vkUserAgent = vkUa,
                         callbacks = object : ClipPlayer.ClipPlayerCallbacks {
                             override fun onFirstFrame() {}
@@ -431,9 +433,10 @@ private fun ClipPlayerItem(
             // P0.10 (Task 20): OkHttpDataSource с VkCookieJar (remixsid) для VK CDN.
             val refererProps = mapOf("Referer" to "https://m.vk.ru/", "Origin" to "https://vk.ru")
             val app = context.applicationContext as? SovaApp
-            val httpFactory = if (app != null) {
+            // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего httpClient больше не рвёт клипы.
+            val httpFactory = if (app != null && app::mediaHttpClient.isInitialized) {
                 try {
-                    OkHttpDataSource.Factory(app.httpClient)
+                    OkHttpDataSource.Factory(app.mediaHttpClient)
                         .setUserAgent(vkUa)
                         .setDefaultRequestProperties(refererProps)
                 } catch (e: Exception) {

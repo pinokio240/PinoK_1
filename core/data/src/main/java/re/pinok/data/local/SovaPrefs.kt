@@ -1120,6 +1120,43 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         )
     }
 
+    // ─── #SESSION-INTENT (2026-12-21): «последнее видео» для onPlaybackResumption ───
+    // Видео-зеркало #AUDIO-BG выше: восстановление последнего видео по
+    // медиакнопке/уведомлению, если сервис жив, а у плеера из VideoPlaybackBus
+    // нет текущего item. Пишет VideoPlaybackService.saveLastVideoIfNeeded
+    // (onDestroy/onTaskRemoved), читает VideoPlaybackService.onPlaybackResumption.
+    // source — URI MediaItem (локальный файл или HLS URL) для повторной сборки;
+    // key — ключ PlaybackPositionStore (позиция восстановится и оттуда).
+    /** Снимок «последнего видео» — семантика полей см. VideoPlaybackService.saveLastVideoIfNeeded. */
+    data class VideoLastTrack(
+        val source: String,
+        val title: String,
+        val positionMs: Long,
+        val key: String,
+    )
+
+    /** #SESSION-INTENT: сохранить «последнее видео» одной атомарной ds.edit транзакцией. */
+    suspend fun saveVideoLastTrack(source: String, title: String, positionMs: Long, key: String) {
+        ds.edit { p ->
+            p[Keys.VIDEO_LAST_SOURCE] = source
+            p[Keys.VIDEO_LAST_TITLE] = title
+            p[Keys.VIDEO_LAST_POSITION_MS] = positionMs
+            p[Keys.VIDEO_LAST_KEY] = key
+        }
+    }
+
+    /** #SESSION-INTENT: null — записи нет (восстановление уходит в дефолт «открыть приложение»). */
+    suspend fun videoLastTrack(): VideoLastTrack? {
+        val p = ds.data.first()
+        val source = p[Keys.VIDEO_LAST_SOURCE] ?: return null
+        return VideoLastTrack(
+            source = source,
+            title = p[Keys.VIDEO_LAST_TITLE] ?: "",
+            positionMs = p[Keys.VIDEO_LAST_POSITION_MS] ?: 0L,
+            key = p[Keys.VIDEO_LAST_KEY] ?: "",
+        )
+    }
+
     /** §42.12 P1 #3: писать MP4 metadata теги. */
     suspend fun setWriteId3Tags(v: Boolean)             = put(Keys.WRITE_ID3_TAGS, v)
     /** §42.12 P2 #8: добавлять тексты из Genius в ©lyr. */
@@ -2459,6 +2496,14 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val AUDIO_LAST_SOURCE        = stringPreferencesKey("audio_last_source")
         val AUDIO_LAST_POSITION_MS   = longPreferencesKey("audio_last_position_ms")
         val AUDIO_LAST_UPDATED_AT    = longPreferencesKey("audio_last_updated_at")
+        // #SESSION-INTENT (2026-12-21): «последнее видео» для onPlaybackResumption
+        // видео-сессии — зеркало #AUDIO-BG-ключей выше. Пишет/читает
+        // VideoPlaybackService: saveLastVideoIfNeeded (onDestroy/onTaskRemoved)
+        // и onPlaybackResumption (восстановление последнего видео).
+        val VIDEO_LAST_SOURCE        = stringPreferencesKey("video_last_source")
+        val VIDEO_LAST_TITLE         = stringPreferencesKey("video_last_title")
+        val VIDEO_LAST_POSITION_MS   = longPreferencesKey("video_last_position_ms")
+        val VIDEO_LAST_KEY           = stringPreferencesKey("video_last_key")
         // #CALLS-SNAP (2026-09-05): конфигурация сайдбара «Звонков» (Этап А3)
         val CALLS_SIDEBAR_CFG     = stringPreferencesKey("calls_sidebar_cfg")
         // #CALLS-Z (2026-09-05): Этап З2 — дефолты устройств/шумодава звонков

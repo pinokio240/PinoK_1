@@ -12757,7 +12757,7 @@ private class VoicePlaybackController {
     // P0.26 #VOICE-EXOPLAYER (2026-10): ExoPlayer вместо MediaPlayer.
     // MediaPlayer НЕ умеет отправлять cookies → VK voice CDN (psv4.vkuserphoto.ru)
     // возвращает 403 → onPrepared не вызывается → таймер 0:00, не считает.
-    // ExoPlayer + OkHttpDataSource.Factory(SovaApp.httpClient) = cookies + VK UA.
+    // ExoPlayer + OkHttpDataSource.Factory(SovaApp.mediaHttpClient) = cookies + VK UA.
     private var player: ExoPlayer? = null
     private var progressJob: kotlinx.coroutines.Job? = null
     // Fix #237: альтернативный URL для fallback при ошибке воспроизведения.
@@ -12837,13 +12837,14 @@ private class VoicePlaybackController {
             val ctx = SovaApp.getOrNull()?.applicationContext
                 ?: throw IllegalStateException("SovaApp not initialized")
             val vkUa = re.pinok.util.VkUserAgent.get(ctx as android.app.Application)
-            // P0.10 #VIDEO-CDN-COOKIES: OkHttpDataSource с SovaApp.httpClient
+            // P0.10 #VIDEO-CDN-COOKIES: OkHttpDataSource с SovaApp.mediaHttpClient
             // (включает VkCookieJar → cookies для VK CDN). Fallback на
             // DefaultHttpDataSource если SovaApp null.
+            // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего httpClient больше не рвёт voice-плейбек.
             val app = ctx as? SovaApp
-            val httpFactory = if (app != null) {
+            val httpFactory = if (app != null && app::mediaHttpClient.isInitialized) {
                 try {
-                    OkHttpDataSource.Factory(app.httpClient)
+                    OkHttpDataSource.Factory(app.mediaHttpClient)
                         .setUserAgent(vkUa)
                         .setDefaultRequestProperties(mapOf("Referer" to "https://m.vk.ru/"))
                 } catch (e: Exception) {

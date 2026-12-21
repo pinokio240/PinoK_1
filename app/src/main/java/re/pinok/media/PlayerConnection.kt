@@ -651,7 +651,20 @@ object PlayerConnection {
     /** Play/Pause toggle — мгновенный, без задержек. */
     fun togglePlayPause() {
         withController { ctrl ->
-            if (ctrl.isPlaying) ctrl.pause() else ctrl.play()
+            if (ctrl.isPlaying) {
+                ctrl.pause()
+            } else {
+                // #FOCUS-GUARD (2026-12-21): мини-плеер/lock-screen тап по play при
+                // играющем фоновом видео отбирает аудио-фокус — видео умирает
+                // перманентно. Блокируем, пока видео активно играет; явный выбор
+                // трека (playTrackList/playNext) НЕ тронут — это осознанный
+                // жест пользователя, он может остановить видео сам.
+                if (re.pinok.service.VideoPlaybackBus.isVideoActivelyPlaying()) {
+                    AppLog.i(TAG, "#FOCUS-GUARD: music play blocked — background video is playing")
+                } else {
+                    ctrl.play()
+                }
+            }
         }
     }
 
@@ -783,6 +796,15 @@ object PlayerConnection {
                 ctrl.play()
             }
         }
+    }
+
+    /** #FOCUS-RESUME (2026-12-21): музыка сейчас играет — read-only проверка
+     *  для гварда авто-резюма видео: если пользователь сознательно запустил
+     *  музыку, пока видео стояло на паузе после AUDIOFOCUS_LOSS, видео НЕ
+     *  должно отнимать фокус обратно при возврате в приложение. */
+    fun isMusicPlaying(): Boolean {
+        val c = controller
+        return c != null && c.isPlaying
     }
 
     /** Следующий трек. */
