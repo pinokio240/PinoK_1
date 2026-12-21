@@ -220,6 +220,8 @@ import re.pinok.service.VideoPlaybackBus
 import re.pinok.ui.components.ShareSheet
 import re.pinok.ui.screens.feed.CommentItem
 import re.pinok.ui.navigation.VideoHolder
+// #CTRL-COLOR (2026-12-21): пресеты цвета контролов плеера (иконки/полоса/время).
+import re.pinok.ui.videoplayer.VideoControlsTheme
 import re.pinok.util.AppLog
 import re.pinok.util.HevcSupport
 import re.pinok.util.VkUserAgent
@@ -1218,6 +1220,24 @@ fun VideoPlayerScreen(
     // dispose при убитой активити = полный teardown, музыка возобновляется.
     val backgroundPlayEnabled = remember(resolvedVideo) {
         app.prefsSnapshot?.videoBackgroundPlay ?: true
+    }
+    // #CTRL-COLOR (2026-12-21): цвет элементов управления (значки/полоса/время) —
+    // синхронно из prefsSnapshot, паттерн autoplayEnabled выше. "auto" → null →
+    // прежний VK_WHITE; пресеты в VideoControlsTheme.
+    val controlsColor = remember(resolvedVideo) {
+        VideoControlsTheme.colorFor(
+            app.prefsSnapshot?.videoControlsColor ?: "auto"
+        ) ?: VK_WHITE
+    }
+
+    // #CTRL-COLOR (2026-12-21): время у полосы («текущее / общее») — пресет
+    // перекрашивает и серый дефолт #VIDEO-TEXT-GRAY — VK_CONTROL_TEXT,
+    // 0xFFB8B8BC; при «auto» резолвер даёт null → прежний серый сохраняется,
+    // прежний вид плеера не меняется.
+    val timeTextColor = remember(resolvedVideo) {
+        VideoControlsTheme.colorFor(
+            app.prefsSnapshot?.videoControlsColor ?: "auto"
+        ) ?: VK_CONTROL_TEXT
     }
 
     // Fix #334/#336: начальный индекс = лучшее доступное качество ≤ preferred.
@@ -3048,7 +3068,8 @@ fun VideoPlayerScreen(
                     // #PIP-BACK-MINIMIZE: back-стрелка → minimizeToPipOrClose
                     // (PiP если играет, иначе закрыть). См. лямбду выше Scaffold.
                     IconButton(onClick = minimizeToPipOrClose) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = VK_WHITE)
+                        // #CTRL-COLOR (2026-12-21): иконка управления → controlsColor.
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = controlsColor)
                     }
                 },
                 actions = {
@@ -3070,11 +3091,13 @@ fun VideoPlayerScreen(
                         }) {
                             when {
                                 downloadState == null || downloadState.status == DownloadStatus.FAILED ->
-                                    Icon(Icons.Filled.Download, "Скачать", tint = VK_WHITE)
+                                    // #CTRL-COLOR (2026-12-21): иконка управления → controlsColor.
+                                    Icon(Icons.Filled.Download, "Скачать", tint = controlsColor)
                                 downloadState.isCompleted ->
                                     Icon(Icons.Filled.DownloadDone, "Удалить", tint = VK_GREEN)
                                 else ->
-                                    Icon(Icons.Filled.Download, "Загрузка…", tint = VK_WHITE.copy(alpha = 0.5f))
+                                    // #CTRL-COLOR (2026-12-21): иконка управления → controlsColor.
+                                    Icon(Icons.Filled.Download, "Загрузка…", tint = controlsColor.copy(alpha = 0.5f))
                             }
                         }
                     }
@@ -3571,7 +3594,8 @@ fun VideoPlayerScreen(
                                 ) {
                                     Icon(
                                         Icons.Filled.PlayArrow, "Смотреть",
-                                        tint = VK_WHITE, modifier = Modifier.size(56.dp),
+                                        // #CTRL-COLOR (2026-12-21): иконка управления → controlsColor.
+                                        tint = controlsColor, modifier = Modifier.size(56.dp),
                                     )
                                 }
                             }
@@ -3599,7 +3623,8 @@ fun VideoPlayerScreen(
                                         Icon(
                                             if (isSeekForward) Icons.Filled.PlayArrow else Icons.AutoMirrored.Filled.ArrowBack,
                                             contentDescription = null,
-                                            tint = VK_WHITE,
+                                            // #CTRL-COLOR (2026-12-21): иконка управления → controlsColor.
+                                            tint = controlsColor,
                                             modifier = Modifier.size(28.dp),
                                         )
                                     }
@@ -3632,7 +3657,8 @@ fun VideoPlayerScreen(
                                         else if (gestureValue < 0.01f) Icons.AutoMirrored.Outlined.VolumeOff
                                         else Icons.AutoMirrored.Outlined.VolumeUp,
                                         contentDescription = null,
-                                        tint = VK_WHITE,
+                                        // #CTRL-COLOR (2026-12-21): иконка управления → controlsColor.
+                                        tint = controlsColor,
                                         modifier = Modifier.size(20.dp),
                                     )
                                     Box(
@@ -3647,7 +3673,9 @@ fun VideoPlayerScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .fillMaxHeight(gestureValue.coerceIn(0f, 1f))
-                                                .background(VK_WHITE),
+                                                // #CTRL-COLOR (2026-12-21): заполнение полосы
+                                                // громкости/яркости — как played-бокс таймлайна.
+                                                .background(controlsColor),
                                         )
                                     }
                                     Text(
@@ -3691,6 +3719,7 @@ fun VideoPlayerScreen(
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     // ── Timeline (timeline.s-b + timeline-slider.s-1m) ──
                                     VKTimeline(
+                                        controlsColor = controlsColor,
                                         currentPositionMs = currentPositionMs,
                                         bufferedPositionMs = bufferedPositionMs,
                                         durationMs = durationMs,
@@ -3718,6 +3747,7 @@ fun VideoPlayerScreen(
                                             // MediaItem (при REPEAT_MODE_OFF — на границе остаётся).
                                             if (isSeriesMode) {
                                                 VKControlButton(
+                                                    controlsColor = controlsColor,
                                                     icon = Icons.Filled.SkipPrevious,
                                                     contentDescription = "Предыдущий эпизод",
                                                     enabled = currentEpisodeIndex > 0,
@@ -3727,6 +3757,7 @@ fun VideoPlayerScreen(
                                             }
                                             // Play/Pause
                                             VKControlButton(
+                                                controlsColor = controlsColor,
                                                 icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                                 contentDescription = if (isPlaying) "Пауза" else "Смотреть",
                                                 onClick = {
@@ -3738,9 +3769,11 @@ fun VideoPlayerScreen(
 
                                             // Time display (time.s-1n)
                                             // #VIDEO-TEXT-GRAY: серый вместо белого.
+                                            // #CTRL-COLOR (2026-12-21): выбран пресет → время тоже перекрашено
+                                            // (timeTextColor); «auto» → прежний серый VK_CONTROL_TEXT.
                                             Text(
                                                 text = "${formatTime(currentPositionMs)} / ${formatTime(durationMs)}",
-                                                color = VK_CONTROL_TEXT,
+                                                color = timeTextColor,
                                                 fontSize = 13.sp,
                                                 modifier = Modifier.padding(horizontal = 4.dp),
                                             )
@@ -3752,6 +3785,7 @@ fun VideoPlayerScreen(
                                             if (isSeriesMode) {
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 VKControlButton(
+                                                    controlsColor = controlsColor,
                                                     icon = Icons.Filled.SkipNext,
                                                     contentDescription = "Следующий эпизод",
                                                     enabled = currentEpisodeIndex < playlist.size - 1,
@@ -3764,6 +3798,7 @@ fun VideoPlayerScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             // Mute/Volume
                                             VKControlButton(
+                                                controlsColor = controlsColor,
                                                 icon = if (isMuted || volume < 0.01f) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
                                                 contentDescription = if (isMuted) "Включить звук" else "Выключить звук",
                                                 onClick = {
@@ -3776,6 +3811,7 @@ fun VideoPlayerScreen(
 
                                             // Speed
                                             VKControlButton(
+                                                controlsColor = controlsColor,
                                                 icon = Icons.Outlined.Speed,
                                                 contentDescription = "Скорость",
                                                 onClick = {
@@ -3788,6 +3824,7 @@ fun VideoPlayerScreen(
 
                                             // Settings (gear) — opens quality/speed menu
                                             VKControlButton(
+                                                controlsColor = controlsColor,
                                                 icon = Icons.Filled.Settings,
                                                 contentDescription = "Настройки",
                                                 onClick = {
@@ -3800,6 +3837,7 @@ fun VideoPlayerScreen(
 
                                             // Fullscreen
                                             VKControlButton(
+                                                controlsColor = controlsColor,
                                                 icon = if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
                                                 contentDescription = if (isFullscreen) "Выйти из полноэкранного" else "На весь экран",
                                                 onClick = { toggleFullscreen() },
@@ -3810,6 +3848,7 @@ fun VideoPlayerScreen(
                                             // PiP
                                             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                                                 VKControlButton(
+                                                    controlsColor = controlsColor,
                                                     icon = Icons.AutoMirrored.Outlined.OpenInNew,
                                                     contentDescription = "Картинка в картинке",
                                                     onClick = {
@@ -3855,6 +3894,7 @@ fun VideoPlayerScreen(
                                             if (isFullscreen) {
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 VKControlButton(
+                                                    controlsColor = controlsColor,
                                                     icon = Icons.Outlined.Lock,
                                                     contentDescription = if (rotationLocked) "Разблокировать поворот" else "Заблокировать поворот",
                                                     onClick = {
@@ -3959,6 +3999,7 @@ fun VideoPlayerScreen(
                                         .padding(end = 4.dp, bottom = 72.dp),
                                 ) {
                                     ImmersiveVideoActionsColumn(
+                                        controlsColor = controlsColor,
                                         video = resolvedVideo,
                                         isLiked = videoLiked,
                                         likeCount = videoLikeCount,
@@ -4216,6 +4257,8 @@ private fun formatTimelineTime(ms: Float): String {
 
 @Composable
 private fun VKTimeline(
+    // #CTRL-COLOR (2026-12-21): цвет played-бокса, буфера и тултипа таймлайна.
+    controlsColor: Color,
     currentPositionMs: Float,
     bufferedPositionMs: Float,
     durationMs: Float,
@@ -4254,18 +4297,21 @@ private fun VKTimeline(
                         .background(VK_SLIDER_BG),
                 )
                 // Buffered (loaded.s-1m)
+                // #CTRL-COLOR (2026-12-21): буфер — controlsColor с прежней альфой 0.4
+                // (эквивалент VK_SLIDER_BG в белом пресете); фон-трек остаётся VK_SLIDER_BG.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(buffered)
                         .fillMaxHeight()
-                        .background(VK_SLIDER_BG),
+                        .background(controlsColor.copy(alpha = 0.4f)),
                 )
                 // Played (filled.s-1m)
+                // #CTRL-COLOR (2026-12-21): played-бокс — controlsColor (пресет пользователя).
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(progress.coerceIn(0f, 1f))
                         .fillMaxHeight()
-                        .background(VK_WHITE),
+                        .background(controlsColor),
                 )
             }
 
@@ -4314,7 +4360,9 @@ private fun VKTimeline(
                 ) {
                     Text(
                         text = formatTimelineTime(targetMs),
-                        color = VK_WHITE,
+                        // #CTRL-COLOR (2026-12-21): время в тултипе — controlsColor
+                        // (фон тултипа Color(0xE6000000) не меняем).
+                        color = controlsColor,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -4327,6 +4375,8 @@ private fun VKTimeline(
 // ── VK control button (btn-container.s-1p > btn.s-27) ────────────────
 @Composable
 private fun VKControlButton(
+    // #CTRL-COLOR (2026-12-21): цвет иконки управления (пресет пользователя).
+    controlsColor: Color,
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
@@ -4342,7 +4392,9 @@ private fun VKControlButton(
     ) {
         Icon(
             icon, contentDescription,
-            tint = if (enabled) VK_WHITE else VK_WHITE.copy(alpha = 0.3f),
+            // #CTRL-COLOR (2026-12-21): tint иконки — controlsColor;
+            // disabled-альфа 0.3 прежняя.
+            tint = if (enabled) controlsColor else controlsColor.copy(alpha = 0.3f),
             modifier = Modifier.size(24.dp),
         )
     }
@@ -4775,6 +4827,8 @@ private fun VideoActionsRow(
  */
 @Composable
 private fun ImmersiveVideoActionsColumn(
+    // #CTRL-COLOR (2026-12-21): цвет иконок стрипа действий (значки управления).
+    controlsColor: Color,
     video: Video,
     isLiked: Boolean,
     likeCount: Int,
@@ -4802,7 +4856,9 @@ private fun ImmersiveVideoActionsColumn(
         VideoStripAction(
             icon = if (isLiked) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
             label = if (likeCount > 0) likeCount.toString() else "",
-            tint = if (isLiked) Color(0xFFE53935) else VK_WHITE,
+            // #CTRL-COLOR (2026-12-21): обычное состояние — controlsColor;
+            // красный лайк Color(0xFFE53935) НЕ трогаем.
+            tint = if (isLiked) Color(0xFFE53935) else controlsColor,
             contentDescription = "Лайк",
             onClick = onToggleLike,
         )
@@ -4810,14 +4866,14 @@ private fun ImmersiveVideoActionsColumn(
         VideoStripAction(
             icon = Icons.Outlined.ChatBubbleOutline,
             label = if (video.commentsCount > 0) video.commentsCount.toCountString() else "",
-            tint = VK_WHITE,
+            tint = controlsColor, // #CTRL-COLOR (2026-12-21): значок управления.
             contentDescription = "Комментарии",
             onClick = onOpenComments,
         )
         VideoStripAction(
             icon = Icons.Filled.Share,
             label = "",
-            tint = VK_WHITE,
+            tint = controlsColor, // #CTRL-COLOR (2026-12-21): значок управления.
             contentDescription = "Поделиться",
             onClick = onShare,
         )
@@ -4827,7 +4883,9 @@ private fun ImmersiveVideoActionsColumn(
         VideoStripAction(
             icon = if (addedToMine) Icons.Filled.CheckCircle else Icons.Filled.AddCircle,
             label = "",
-            tint = if (addedToMine) VK_GREEN else VK_WHITE,
+            // #CTRL-COLOR (2026-12-21): обычное состояние — controlsColor;
+            // VK_GREEN (состояние «добавлено») НЕ трогаем.
+            tint = if (addedToMine) VK_GREEN else controlsColor,
             contentDescription = if (addedToMine) "Добавлено" else "Добавить себе",
             onClick = if (addedToMine) null else onAddToMine,
         )
@@ -4837,7 +4895,7 @@ private fun ImmersiveVideoActionsColumn(
             VideoStripAction(
                 icon = Icons.Outlined.MoreHoriz,
                 label = "",
-                tint = VK_WHITE,
+                tint = controlsColor, // #CTRL-COLOR (2026-12-21): значок управления.
                 contentDescription = "Ещё",
                 onClick = { stripMoreOpen = true },
             )
@@ -4859,7 +4917,7 @@ private fun ImmersiveVideoActionsColumn(
         VideoStripAction(
             icon = Icons.Outlined.Visibility,
             label = video.views.toCountString(),
-            tint = VK_WHITE,
+            tint = controlsColor, // #CTRL-COLOR (2026-12-21): значок управления.
             contentDescription = "Просмотры",
             onClick = null,
         )

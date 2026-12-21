@@ -648,6 +648,10 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
             // пишется при смене скорости в VKSettingsPopup. Default 1.0 —
             // прежнее поведение (1x) для новых/мигрировавших установок.
             videoPlaybackRate = p[Keys.VIDEO_PLAYBACK_RATE] ?: 1.0f,
+            // #CTRL-COLOR (2026-12-21): цвет элементов управления видео-плеера
+            // (значки/полоса прокрутки/время). Ключ пресета из VideoControlsTheme;
+            // "auto" = прежний белый дефолт, полная обратная совместимость.
+            videoControlsColor = p[Keys.VIDEO_CONTROLS_COLOR] ?: "auto",
             // Волна 31 #AUDIO-BG-PAGER: чекпоинт фоновой пагинации «Моя музыка».
             // Серверный offset последней успешной страницы (0 = не начинали/новая
             // библиотека) — после перезапуска процесса пейджер продолжает с него
@@ -1573,6 +1577,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
 
     /** #PLYR-PATTERNS: сохранённая скорость воспроизведения видео (0.25..4.0). */
     suspend fun setVideoPlaybackRate(v: Float) = put(Keys.VIDEO_PLAYBACK_RATE, v.coerceIn(0.25f, 4.0f))
+    /** #CTRL-COLOR (2026-12-21): ключ пресета цвета контролов плеера (пишет UI настроек). */
+    suspend fun setVideoControlsColor(v: String) = put(Keys.VIDEO_CONTROLS_COLOR, v)
     // Волна 31 #AUDIO-BG-PAGER: персист чекпоинта фоновой пагинации «Моя музыка»
     // (пишет AudioLibraryPager после каждой успешной страницы).
     suspend fun setMyMusicPagedOffset(v: Int)         = put(Keys.MY_MUSIC_PAGED_OFFSET, v)
@@ -2209,6 +2215,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
          * VKSettingsPopup.onPlaybackRateSelected. Range 0.25..4.0.
          */
         val videoPlaybackRate: Float = 1.0f,
+        /** #CTRL-COLOR (2026-12-21): цвет контролов плеера — ключ пресета (default "auto" = белый). */
+        val videoControlsColor: String = "auto",
         // Волна 31 #AUDIO-BG-PAGER: чекпоинт фоновой пагинации «Моя музыка».
         // Поля с дефолтом (прецедент callsDnsPinIp ниже) — существующие
         // именованные конструкторы Snapshot в чужих файлах собираются без правок.
@@ -2714,6 +2722,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
         val VIDEO_BG_PLAY = booleanPreferencesKey("video_bg_play")
         // #PLYR-PATTERNS: сохранённая скорость воспроизведения видео (0.25..4.0).
         val VIDEO_PLAYBACK_RATE = floatPreferencesKey("video_playback_rate")
+        // #CTRL-COLOR (2026-12-21): цвет элементов управления видео-плеера (строковый ключ пресета).
+        val VIDEO_CONTROLS_COLOR = stringPreferencesKey("video_controls_color")
         // Волна 31 #AUDIO-BG-PAGER: чекпоинт фоновой пагинации «Моя музыка».
         val MY_MUSIC_PAGED_OFFSET = intPreferencesKey("my_music_paged_offset")
         val MY_MUSIC_TOTAL = intPreferencesKey("my_music_total")

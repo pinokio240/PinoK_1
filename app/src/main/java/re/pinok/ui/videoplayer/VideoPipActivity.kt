@@ -175,6 +175,19 @@ class VideoPipActivity : ComponentActivity() {
     private val isPlayingState = mutableStateOf(false)
     private val videoSizeState = mutableStateOf<androidx.media3.common.VideoSize?>(null)
 
+    // #CTRL-COLOR (2026-12-21): цвет overlay-контролов PiP-плеера — иконки,
+    // заголовок и seek-полоса. Резолвим из snapshot-префов ОДИН РАЗ на жизнь
+    // активити (PiP живёт в том же процессе). Если SovaApp ещё не
+    // инициализирован — get() бросает исключение, fallback прежний белый.
+    private val controlsColor: Color by lazy {
+        try {
+            re.pinok.SovaApp.get().prefsSnapshot?.videoControlsColor
+                ?.let { VideoControlsTheme.colorFor(it) }
+        } catch (e: Exception) {
+            null
+        } ?: Color.White
+    }
+
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -272,6 +285,8 @@ class VideoPipActivity : ComponentActivity() {
                             .statusBarsPadding(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // #CTRL-COLOR (2026-12-21): цвет контролов PiP из префа
+                        // videoControlsColor (дефолт «auto» — прежний белый).
                         IconButton(onClick = {
                             // #PIP-RETURN-POST: возвращаем в приложение (на пост),
                             // не на home screen. returnToApp сохранит позицию и
@@ -281,12 +296,12 @@ class VideoPipActivity : ComponentActivity() {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Закрыть",
-                                tint = Color.White,
+                                tint = controlsColor,
                             )
                         }
                         Text(
                             text = title,
-                            color = Color.White,
+                            color = controlsColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -311,7 +326,7 @@ class VideoPipActivity : ComponentActivity() {
                                 },
                                 contentDescription =
                                     if (isPlayingState.value) "Пауза" else "Играть",
-                                tint = Color.White,
+                                tint = controlsColor,
                             )
                         }
                     }
@@ -334,10 +349,12 @@ class VideoPipActivity : ComponentActivity() {
                                 .fillMaxWidth()
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                                 .navigationBarsPadding(),
+                            // #CTRL-COLOR (2026-12-21): полоса — цвет пресета
+                            // (неактивный трек — тот же цвет с alpha 0.3).
                             colors = androidx.compose.material3.SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = Color.White,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                                thumbColor = controlsColor,
+                                activeTrackColor = controlsColor,
+                                inactiveTrackColor = controlsColor.copy(alpha = 0.3f),
                             ),
                         )
                     }
@@ -453,6 +470,8 @@ class VideoPipActivity : ComponentActivity() {
                             .statusBarsPadding(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // #CTRL-COLOR (2026-12-21): цвет контролов PiP из префа
+                        // videoControlsColor (дефолт «auto» — прежний белый).
                         IconButton(onClick = {
                             // #PIP-RETURN-POST: возвращаем в приложение (на пост).
                             returnToApp()
@@ -460,12 +479,12 @@ class VideoPipActivity : ComponentActivity() {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Закрыть",
-                                tint = Color.White,
+                                tint = controlsColor,
                             )
                         }
                         Text(
                             text = title,
-                            color = Color.White,
+                            color = controlsColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -492,7 +511,7 @@ class VideoPipActivity : ComponentActivity() {
                                 },
                                 contentDescription =
                                     if (isPlayingState.value) "Пауза" else "Играть",
-                                tint = Color.White,
+                                tint = controlsColor,
                             )
                         }
                     }

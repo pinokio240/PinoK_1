@@ -105,6 +105,8 @@ import re.pinok.data.model.Track
 import re.pinok.data.model.SettingsParam
 import re.pinok.data.model.SettingsSection as BffSettingsSection
 import re.pinok.ui.theme.SovaColors
+// #CTRL-COLOR (2026-12-21): пресеты цвета контролов видео-плеера (карточка в разделе «Видео»).
+import re.pinok.ui.videoplayer.VideoControlsTheme
 import re.pinok.util.AppLog
 import re.pinok.ui.screens.calls.CameraTestScreen
 // #PUSH-CHECK (2026-12-19): самодиагностика push-конвейера — UI-агностный
@@ -4285,6 +4287,64 @@ private fun VideoTab(
                             )
                             Text(
                                 "$step секунд",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // #CTRL-COLOR (2026-12-21): выбор цвета значков/полосы/времени плеера — белый сливается со светлыми кадрами.
+        // Стиль карточки зеркалит блок «Шаг прокрутки фонового плеера» выше.
+        item {
+            val currentColor = s.videoControlsColor
+            Card {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text(
+                        "Цвет элементов управления",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Значки, полоса прокрутки и время в видео-плеере. " +
+                            "Текущий: " +
+                            (VideoControlsTheme.presetFor(currentColor)?.label ?: "Авто (белый)"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                    )
+                    VideoControlsTheme.PRESETS.forEach { preset ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .clickable {
+                                    scope.launch { app.prefs.setVideoControlsColor(preset.key) }
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = currentColor == preset.key,
+                                onClick = {
+                                    scope.launch { app.prefs.setVideoControlsColor(preset.key) }
+                                },
+                            )
+                            // Цветовой кружок слева от подписи: fill = цвет пресета,
+                            // для «auto» — белый; рамка у «auto» серая (видна на белом).
+                            val swatch = preset.argb?.let { Color(it) } ?: Color.White
+                            val swatchBorder = preset.argb?.let { Color(it) } ?: Color(0xFF666666)
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 10.dp)
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                                    .border(1.dp, swatchBorder, CircleShape),
+                            )
+                            Text(
+                                preset.label,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
