@@ -469,7 +469,7 @@ fun StoryViewerScreen(
             val refererProps = mapOf("Referer" to "https://m.vk.ru/", "Origin" to "https://vk.ru")
             val appCtx = context.applicationContext as? SovaApp
             // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего httpClient больше не рвёт stories-стрим.
-            val httpFactory = if (appCtx != null && appCtx::mediaHttpClient.isInitialized) {
+            val httpFactory = if (appCtx != null && appCtx.isMediaHttpClientInitialized()) {
                 try {
                     OkHttpDataSource.Factory(appCtx.mediaHttpClient)
                         .setUserAgent(vkUa)

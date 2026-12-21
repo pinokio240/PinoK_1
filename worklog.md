@@ -1,3 +1,9 @@
+## 2026-12-21 17:26 MSK #MEDIA-NET-FIX
+- Фикс 8 ошибок компиляции после #MEDIA-NET (4217924): гвард app::mediaHttpClient.isInitialized на lateinit-свойстве ДРУГОГО класса запрещён компилятором — «Backing field of var mediaHttpClient is not accessible at this point» (доступ к backing field извне класса-владельца невозможен, ошибки во всех 7 файлах).
+- SovaApp.kt: добавлен публичный метод-гвард isMediaHttpClientInitialized — однострочник с ::mediaHttpClient.isInitialized, внутри SovaApp backing field доступен; объявление lateinit var mediaHttpClient + private set не тронуто.
+- 8 call-sites в 7 файлах переведены на метод, логика fallback бит-в-бит прежняя: VideoPlayerScreen 1629, StoryViewerScreen 472, ClipsFeedScreen 395+437, ChatDetailScreen 12845, VideoPipActivity 543, PlayerService 490, ClipPlayer 206 takeIf. Все receivers подтверждены cast-ами as? SovaApp.
+- Клиенты и датасорсы не тронуты — заменён только способ проверки инициализации. Конфликтов с #FOCUS-GUARD/#FOCUS-RESUME/#SESSION-INTENT (4217924) и #CTRL-COLOR (e421252) нет — точки правок не пересекаются.
+- Проверки: check-nested-comments ALL CLEAN (255), check-secrets OK, баланс {}() net-дельты 0/0 vs HEAD, residual grep старого паттерна вне SovaApp = 0, diff-ревью 13+/8- по 8 файлам.
 ## 2026-12-21 16:42 MSK #CTRL-COLOR
 - Настройка цвета элементов управления видео-плеера (значки управления, полоса прокрутки, время) — белый UI сливался со светлыми кадрами. SovaPrefs: videoControlsColor — stringPreferencesKey video_controls_color, default «auto», 4 точки по прецеденту videoSeekStepSec: mapping/snapshot-поле/setter/Keys.
 - VideoControlsTheme.kt (НОВЫЙ, re.pinok.ui.videoplayer): PRESETS — auto (argb null = прежний белый), black 0xFF1C1C1E, yellow 0xFFFFD54F, orange 0xFFFF9800, red 0xFFEF5350, green 0xFF66BB6A, cyan 0xFF4DD0E1; presetFor/colorFor — null означает «вызывающий код использует дефолт», полная обратная совместимость.

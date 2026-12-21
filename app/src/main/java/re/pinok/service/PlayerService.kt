@@ -487,7 +487,7 @@ class PlayerService : MediaSessionService() {
         // #MEDIA-NET (2026-12-21): изолированный клиент со своим Dispatcher — cancelAll
         // общего httpClient при потере сети больше не рвёт аудио/HLS-трансферы сервиса.
         val app = applicationContext as? SovaApp
-        if (app != null && app::mediaHttpClient.isInitialized) {
+        if (app != null && app.isMediaHttpClientInitialized()) {
             try {
                 val okHttp = app.mediaHttpClient
                 // #64: OkHttpDataSource.Factory в media3 1.8.0 НЕ имеет

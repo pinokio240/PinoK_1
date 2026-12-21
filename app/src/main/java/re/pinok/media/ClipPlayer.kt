@@ -203,7 +203,7 @@ class ClipPlayer(
             // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего
             // httpClient больше не рвёт клипы. Fallback — внедрённый httpClient.
             val mediaClient = (context.applicationContext as? re.pinok.SovaApp)
-                ?.takeIf { it::mediaHttpClient.isInitialized }
+                ?.takeIf { it.isMediaHttpClientInitialized() }
                 ?.mediaHttpClient
                 ?: httpClient
             OkHttpDataSource.Factory(mediaClient)

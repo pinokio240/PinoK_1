@@ -540,7 +540,7 @@ class VideoPipActivity : ComponentActivity() {
         val refererProps = mapOf("Referer" to "https://m.vk.ru/", "Origin" to "https://vk.ru")
         val app = applicationContext as? SovaApp
         // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего httpClient больше не рвёт PiP-видео.
-        val httpFactory = if (app != null && app::mediaHttpClient.isInitialized) {
+        val httpFactory = if (app != null && app.isMediaHttpClientInitialized()) {
             try {
                 OkHttpDataSource.Factory(app.mediaHttpClient)
                     .setUserAgent(ua)

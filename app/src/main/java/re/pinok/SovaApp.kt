@@ -145,6 +145,11 @@ class SovaApp : Application(), SingletonImageLoader.Factory, CallsDependencies, 
     lateinit var mediaHttpClient: OkHttpClient
         private set
 
+    /** #MEDIA-NET-FIX (2026-12-21): гвард инициализации mediaHttpClient для call-site'ов
+     *  вне SovaApp — ::mediaHttpClient.isInitialized на свойстве другого класса запрещён
+     *  компилятором (backing field lateinit недоступен извне класса-владельца). */
+    fun isMediaHttpClientInitialized(): Boolean = ::mediaHttpClient.isInitialized
+
     override lateinit var apiClient: VKApiClient
 
     /**

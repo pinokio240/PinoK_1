@@ -1626,7 +1626,7 @@ fun VideoPlayerScreen(
             val refererProps = mapOf("Referer" to "https://m.vk.ru/", "Origin" to "https://vk.ru")
             // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего httpClient больше не рвёт видео-стрим.
             val app = context.applicationContext as? SovaApp
-            val httpFactory = if (app != null && app::mediaHttpClient.isInitialized) {
+            val httpFactory = if (app != null && app.isMediaHttpClientInitialized()) {
                 try {
                     OkHttpDataSource.Factory(app.mediaHttpClient)
                         .setUserAgent(vkUa)

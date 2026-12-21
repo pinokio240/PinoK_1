@@ -12842,7 +12842,7 @@ private class VoicePlaybackController {
             // DefaultHttpDataSource если SovaApp null.
             // #MEDIA-NET (2026-12-21): изолированный клиент — cancelAll общего httpClient больше не рвёт voice-плейбек.
             val app = ctx as? SovaApp
-            val httpFactory = if (app != null && app::mediaHttpClient.isInitialized) {
+            val httpFactory = if (app != null && app.isMediaHttpClientInitialized()) {
                 try {
                     OkHttpDataSource.Factory(app.mediaHttpClient)
                         .setUserAgent(vkUa)
