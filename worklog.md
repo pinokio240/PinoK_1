@@ -1,3 +1,6 @@
+## 2026-12-22 09:15 MSK #NET-TIMEOUT
+- адаптивный read-таймаут mediaHttpClient — Jacobson/Karels EWMA srtt+4rttvar (xgplayer dynamic-timeout.js)
+- семпл TTFB каждого медиа-запроса, синтет-сэмпл x5 при таймауте, клампы [текущий read timeout, 60с], ретраи не дублируются
 ## 2026-12-22 09:08 MSK #RANGE-VALID
 - валидация 206 и Content-Range regex bytes-формата в okcdn-датасорсе и менеджере скачивания (xgplayer net/helper.js)
 - несовпадение диапазона/длины тела -> IOException, подхват grace-retry; total из Content-Range для прогресса

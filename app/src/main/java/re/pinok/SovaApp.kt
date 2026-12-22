@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.app.PendingIntent
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.webkit.CookieManager
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -19,7 +20,9 @@ import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import okhttp3.CertificatePinner
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import re.pinok.api.VKApiClient
 import re.pinok.contracts.ContainerRegistry
 import re.pinok.auth.exchange.AccountFileBackup
@@ -60,6 +63,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.system.measureTimeMillis
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -1572,6 +1577,14 @@ class SovaApp : Application(), SingletonImageLoader.Factory, CallsDependencies, 
             // VkCookieJar обязателен: VK CDN требует remixsid/remixstid для
             // приватных видео (P0.10 #VIDEO-CDN-COOKIES).
             .cookieJar(re.pinok.mods.network.VkCookieJar(exchangeStorage))
+            // #NET-TIMEOUT (2026-12-22): адаптивный read-таймаут — Jacobson/Karels EWMA
+            // (srtt + 4 * rttvar) по мотивам xgplayer dynamic-timeout.js (RFC 6298).
+            // До первого сэмпла поведение НЕ меняется; minReadMs — фактический
+            // readTimeout клиента ниже (readTimeout(30, SECONDS)), maxReadMs = 60с.
+            // Ретраи не дублируются: при таймауте интерсептор перебрасывает исходное
+            // исключение — повторные попытки остаются за grace-retry (#NET-GRACE)
+            // и retryWithFreshUrl (VideoPlayerConfig.kt).
+            .addInterceptor(AdaptiveReadTimeoutInterceptor(minReadMs = 30_000L))
             // Таймауты шире дефолта OkHttp — длинные HLS-сегменты на медленном мобайле.
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
@@ -3652,4 +3665,141 @@ private fun isValidIpv4(s: String): Boolean {
         if (octet < 0 || octet > 255) return false
     }
     return true
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// #NET-TIMEOUT (2026-12-22): адаптивный read-таймаут для mediaHttpClient.
+// Источник — xgplayer packages/xgplayer-streaming-shared/src/net/dynamic-timeout.js
+// (класс JacobsonKarelsTimeout), алгоритм Jacobson/Karels из RFC 6298.
+// Ретраи НЕ дублируются: в PinoK уже есть grace-retry (#NET-GRACE) и
+// retryWithFreshUrl (VideoPlayerConfig.kt) — интерсептор только адаптирует
+// таймаут и всегда перебрасывает исходное исключение дальше.
+// ══════════════════════════════════════════════════════════════════════════
+
+/**
+ * #NET-TIMEOUT (2026-12-22): application-интерсептор адаптивного read-таймаута
+ * медиа-датасорсов (OkHttpDataSource видео/аудио/клипов/stories/voice).
+ * Подключён ТОЛЬКО к mediaHttpClient (onCreate, сборка mediaHttpClient) —
+ * общий httpClient и imageHttpClient не затронуты.
+ *
+ * Алгоритм — Jacobson/Karels (RFC 6298), по мотивам xgplayer
+ * packages/xgplayer-streaming-shared/src/net/dynamic-timeout.js
+ * (класс JacobsonKarelsTimeout: константы alpha/beta/k в строках 76-78,
+ * формулы обновления в строках 115-124):
+ *   srtt   = srtt + alpha * (sample - srtt);             alpha = 0.125
+ *   rttvar = rttvar + beta * (|sample - srtt| - rttvar); beta = 0.25
+ *   timeout = srtt + K * rttvar;                         K = 4
+ * Первый сэмпл: srtt = sample, rttvar = sample / 2.
+ *
+ * Поведение:
+ * - Семпл = время до получения заголовков ответа (TTFB) каждого медиа-запроса.
+ * - Пока сэмплов нет (srtt == 0) таймаут chain'а НЕ меняется — proceed как есть,
+ *   нулевое изменение поведения до накопления статистики.
+ * - Далее таймаут = clamp(srtt + 4 * rttvar, [readTimeout клиента, 60с]).
+ * - Таймаут запроса даёт синтетический сэмпл clamp(timeoutUsed * 5, min, max)
+ *   (в xgplayer — net/xhr.js и net/fetch.js: update(timeout * 5)); после серии
+ *   таймаутов srtt растёт и следующие запросы получают более щедрый таймаут.
+ *
+ * Ретраи НЕ дублируются: при таймауте исходное исключение перебрасывается
+ * как есть — повторные попытки остаются за существующими механизмами PinoK
+ * (grace-retry #NET-GRACE и retryWithFreshUrl в VideoPlayerConfig.kt).
+ *
+ * Потокобезопасность: OkHttp зовёт intercept из нескольких потоков dispatcher'а,
+ * состояние EWMA под synchronized на приватном lock-объекте.
+ *
+ * Примечание про окно сэмплов: в текущем xgplayer ограничения числа сэмплов
+ * НЕТ — dynamic-timeout.js это рекурсивная EWMA без окна, поэтому здесь
+ * хранится только счётчик samplesCount (диагностика), без буфера сэмплов.
+ */
+private class AdaptiveReadTimeoutInterceptor(
+    /** Нижняя граница адаптивного таймаута — фактический readTimeout
+     *  mediaHttpClient из builder (readTimeout(30, SECONDS) в onCreate). */
+    private val minReadMs: Long,
+    /** Верхняя граница адаптивного таймаута (60с) — деградация не растёт бесконечно. */
+    private val maxReadMs: Long = 60_000L
+) : Interceptor {
+
+    /** Коэффициент сглаживания srtt (xgplayer dynamic-timeout.js:76, RFC 6298). */
+    private val alpha = 0.125
+    /** Коэффициент вариации rttvar (xgplayer dynamic-timeout.js:77, RFC 6298). */
+    private val beta = 0.25
+    /** Множитель rttvar в итоговом таймауте (xgplayer dynamic-timeout.js:78). */
+    private val k = 4.0
+    /** Множитель семпла при таймауте (xgplayer net/xhr.js и net/fetch.js: update(timeout * 5)). */
+    private val timeoutSampleFactor = 5L
+
+    /** Замок состояния EWMA — dispatcher OkHttp вызывает intercept параллельно. */
+    private val lock = Any()
+
+    /** Сглаженный RTT, мс. 0.0 — сэмплов ещё нет (таймаут chain'а не трогаем). */
+    private var srttMs = 0.0
+    /** Вариация RTT Jacobson/Karels, мс. */
+    private var rttvarMs = 0.0
+    /** Число обработанных сэмплов (диагностика; окна сэмплов в xgplayer нет). */
+    private var samplesCount = 0
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val startedMs = SystemClock.elapsedRealtime()
+
+        // До первого сэмпла (srtt == 0) таймаут НЕ меняем — нулевое изменение поведения.
+        val timeoutUsedMs: Long = synchronized(lock) {
+            if (srttMs <= 0.0) {
+                0L
+            } else {
+                (srttMs + k * rttvarMs).toLong().coerceIn(minReadMs, maxReadMs)
+            }
+        }
+
+        val effectiveChain = if (timeoutUsedMs > 0L) {
+            chain.withReadTimeout(timeoutUsedMs, TimeUnit.MILLISECONDS)
+        } else {
+            chain
+        }
+
+        val response = try {
+            effectiveChain.proceed(request)
+        } catch (e: SocketTimeoutException) {
+            // Таймаут: синтет-сэмпл и переброс ИСХОДНОГО исключения — не глотаем,
+            // не ретраим внутри (ретраи делают grace-retry и retryWithFreshUrl).
+            onTimeoutSample(timeoutUsedMs)
+            throw e
+        } catch (e: InterruptedIOException) {
+            // SocketTimeoutException уже пойман выше; сюда попадает прочая
+            // InterruptedIOException — синтет-сэмпл только для таймаут-варианта.
+            if (e.message?.contains("timeout", ignoreCase = true) == true) {
+                onTimeoutSample(timeoutUsedMs)
+            }
+            throw e
+        }
+
+        // proceed вернулся — заголовки получены: семпл TTFB этого медиа-запроса.
+        onRealSample(SystemClock.elapsedRealtime() - startedMs)
+        return response
+    }
+
+    /** Успешный ответ — реальный семпл в Jacobson/Karels (аналог update() xgplayer). */
+    private fun onRealSample(sampleMs: Long) {
+        if (sampleMs < 0L) return
+        synchronized(lock) { updateEwma(sampleMs.toDouble()) }
+    }
+
+    /** Таймаут — синтетический сэмпл clamp(timeoutUsed * 5, minReadMs, maxReadMs). */
+    private fun onTimeoutSample(timeoutUsedMs: Long) {
+        val syntheticMs = (timeoutUsedMs * timeoutSampleFactor).coerceIn(minReadMs, maxReadMs)
+        synchronized(lock) { updateEwma(syntheticMs.toDouble()) }
+    }
+
+    /** Jacobson/Karels EWMA: первый сэмпл — прямая инициализация, далее RFC 6298. */
+    private fun updateEwma(sampleMs: Double) {
+        if (srttMs <= 0.0) {
+            srttMs = sampleMs
+            rttvarMs = sampleMs / 2.0
+        } else {
+            val prevSrtt = srttMs
+            srttMs = prevSrtt + alpha * (sampleMs - prevSrtt)
+            rttvarMs = rttvarMs + beta * (Math.abs(sampleMs - prevSrtt) - rttvarMs)
+        }
+        samplesCount++
+    }
 }
