@@ -197,6 +197,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import re.pinok.SovaApp
 import re.pinok.realtime.LongPollEvent
 import androidx.compose.material.icons.outlined.Notifications
@@ -842,7 +843,7 @@ fun VideoPlayerScreen(
     }
 
     // Gesture state (swipe brightness/volume)
-    var gestureType by remember { mutableStateOf<String?>(null) } // "brightness" | "volume" | "seek" | null
+    var gestureType by remember { mutableStateOf<String?>(null) } // "brightness" | "volume" | "seek" | "rate2x" | null
     var brightnessLevel by remember { mutableFloatStateOf(-1f) } // -1 = not set (use system)
     var gestureValue by remember { mutableFloatStateOf(0f) } // 0..1 for overlay indicator
 
@@ -3573,13 +3574,17 @@ fun VideoPlayerScreen(
                             // ── Тап/свайп зона: ПЕРВЫЙ слой в Box (ниже по z-order). ──
                             // Обрабатывает: тап (toggle controls), двойной тап (seek ±10с),
                             // вертикальный свайп (лево=яркость, право=громкость),
-                            // горизонтальный свайп (seek с превью — #GESTURE-SEEK, 2026-12-22).
+                            // горизонтальный свайп (seek с превью — #GESTURE-SEEK, 2026-12-22),
+                            // long-press 600мс — временное ускорение 2x (#GESTURE-2X, 2026-12-22).
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .pointerInput(Unit) {
                                         var lastTapTime = 0L
                                         val touchSlop = viewConfiguration.touchSlop
+                                        // #GESTURE-2X (2026-12-22): время удержания до ускорения 2x —
+                                        // pressDelay: 600 (xgplayer mobile/touch.js:36).
+                                        val rate2xLongPressMs = 600L
 
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -3601,16 +3606,68 @@ fun VideoPlayerScreen(
                                                 }
                                             var startVolume = if (isMuted) 0f else volume
 
+                                            // #GESTURE-2X (2026-12-22): long-press ускорение 2x — pressDelay: 600
+                                            // и pressRate: 2 (xgplayer mobile/touch.js:34-43, mobile/index.js:66).
+                                            // Локальные переменные жеста — пересоздаются на каждый проход
+                                            // awaitEachGesture, как и seek-переменные #GESTURE-SEEK выше.
+                                            // Движение до дедлайна допустимо в пределах touchSlop: порог
+                                            // согласован с осевой логикой #GESTURE-SEEK (у xgplayer вместо
+                                            // touchSlop miniStep: 2px, mobile/touch.js:40).
+                                            var rate2xActive = false
+                                            var prevPlaybackSpeed = 1f
+                                            var lastEventUptimeMs = down.uptimeMillis
+                                            val pressDeadlineMs = down.uptimeMillis + rate2xLongPressMs
+
                                             // #GESTURE-SEEK (2026-12-22): отмена жеста (уход композиции
                                             // плеера, перехват ввода) — сброс превью без seek. Нормальное
                                             // отпускание обрабатывается после цикла.
                                             try {
                                                 do {
-                                                    val event = awaitPointerEvent()
+                                                    // #GESTURE-2X (2026-12-22): пока ось не зафиксирована и 2x не
+                                                    // активирован, ожидание события гонится с таймером long-press
+                                                    // (как __setPress в xgplayer mobile/touch.js:75-85). Если за
+                                                    // 600 мс не пришло ни одного события — палец неподвижен и
+                                                    // touch-поток молчит — активируем 2x. Без гонки с таймером
+                                                    // активация была бы возможна только по следующему событию,
+                                                    // а неподвижный палец событий не шлёт вовсе.
+                                                    val event = if (!isDragging && !rate2xActive) {
+                                                        val remainingMs = pressDeadlineMs - lastEventUptimeMs
+                                                        if (remainingMs > 0L) {
+                                                            withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
+                                                        } else {
+                                                            null
+                                                        }
+                                                    } else {
+                                                        awaitPointerEvent()
+                                                    }
+                                                    if (event == null) {
+                                                        // #GESTURE-2X (2026-12-22): активация — по onPress
+                                                        // (xgplayer mobile/index.js:578-591): запоминаем прежнюю
+                                                        // скорость и включаем 2x. Некорректная прежняя скорость
+                                                        // (<= 0 или NaN) заменяется на 1f — так её же вернём
+                                                        // на отпускании и отмене.
+                                                        prevPlaybackSpeed = exoPlayer.playbackParameters.speed
+                                                            .takeIf { !it.isNaN() && it > 0f } ?: 1f
+                                                        exoPlayer.setPlaybackSpeed(2f)
+                                                        gestureType = "rate2x"
+                                                        rate2xActive = true
+                                                        continue
+                                                    }
                                                     val change = event.changes.firstOrNull() ?: break
+                                                    lastEventUptimeMs = change.uptimeMillis
                                                     if (!change.pressed) {
                                                         change.consume()
                                                         break
+                                                    }
+                                                    if (rate2xActive) {
+                                                        // #GESTURE-2X (2026-12-22): после активации все move-события
+                                                        // поглощаются — осевая логика (#GESTURE-SEEK) и вертикальные
+                                                        // жесты не должны срабатывать одновременно с ускорением.
+                                                        // Отличие от xgplayer: там движение >= miniStep (2px) после
+                                                        // press отменяет ускорение (touch.js:183-198); здесь 2x живёт
+                                                        // до отпускания.
+                                                        change.consume()
+                                                        continue
                                                     }
 
                                                     val dx = change.position.x - startPos.x
@@ -3702,11 +3759,29 @@ fun VideoPlayerScreen(
                                             } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
                                                 // #GESTURE-SEEK: превью сбрасывается, seek НЕ выполняется.
                                                 if (settledGestureType == "seek") seekPreviewMs = null
+                                                // #GESTURE-2X (2026-12-22): отмена жеста — тоже восстановление
+                                                // скорости и сброс плашки, иначе 2x «залипнет» после ухода
+                                                // композиции плеера или перехвата ввода.
+                                                if (rate2xActive) {
+                                                    exoPlayer.setPlaybackSpeed(prevPlaybackSpeed)
+                                                    gestureType = null
+                                                }
                                                 throw ce
                                             }
 
+                                            // #GESTURE-2X (2026-12-22): отпускание после ускорения —
+                                            // восстановление прежней скорости и сброс плашки. По onPressEnd
+                                            // (xgplayer mobile/index.js:593-602): player.playbackRate = pos.rate.
+                                            // Тап-логика после long-press не выполняется (touch.js:177 —
+                                            // click/dbclick только при !_pos.press && !_pos.moving); lastTapTime
+                                            // не трогаем, чтобы следующий короткий тап не сработал как двойной.
+                                            if (rate2xActive) {
+                                                exoPlayer.setPlaybackSpeed(prevPlaybackSpeed)
+                                                gestureType = null
+                                            }
+
                                             // Если не был свайп — это тап
-                                            if (!isDragging) {
+                                            if (!isDragging && !rate2xActive) {
                                                 val now = System.currentTimeMillis()
                                                 if (now - lastTapTime < 300) {
                                                     // Двойной тап: лево = -10с, право = +10с
@@ -3889,6 +3964,33 @@ fun VideoPlayerScreen(
                                 ) {
                                     Text(
                                         text = previewText,
+                                        color = VK_CONTROL_TEXT,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+
+                            // ── #GESTURE-2X (2026-12-22): плашка «2X» при long-press ускорении —
+                            // по аналогии с xg-top-note в xgplayer (mobile/index.js:750-752).
+                            // Тот же стиль, что у seek-превью #GESTURE-SEEK: тёмная плашка
+                            // Color(0xB8000000), скругление 8dp, текст VK_CONTROL_TEXT.
+                            VKOverlayVisibility(
+                                visible = gestureType == "rate2x",
+                                enter = fadeIn(tween(100)),
+                                exit = fadeOut(tween(300)),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .then(overlayTopInset)
+                                    .padding(top = 48.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .background(Color(0xB8000000), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                ) {
+                                    Text(
+                                        text = "2X",
                                         color = VK_CONTROL_TEXT,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Medium,
