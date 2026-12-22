@@ -24,6 +24,7 @@ import re.pinok.util.VkUserAgent
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -57,6 +58,11 @@ object VideoDownloadManager {
      *  Позволяет продолжить прерванную загрузку длинного HLS-видео вместо
      *  «старт с нуля». Удаляется при успешной сборке и при removeDownload. */
     private const val HLS_DONE_SUFFIX = ".hls.done"
+
+    // #RANGE-VALID (2026-12-22): regex Content-Range — порт xgplayer net/helper.js:93
+    // (`^bytes\s+(\d+)-(\d+)\/(?:\d+|\*)$`, case-insensitive).
+    private val CONTENT_RANGE_REGEX =
+        Regex("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$", RegexOption.IGNORE_CASE)
 
     // ─── DL-B (Wave 2): константы порта VK-Video-Downloader-4.js ───
 
@@ -957,6 +963,53 @@ object VideoDownloadManager {
             if (!response.isSuccessful && response.code != 206) {
                 throw RuntimeException("HTTP ${response.code}: ${response.message}")
             }
+            // #RANGE-VALID (2026-12-22): валидация 206/Content-Range — порт семантики
+            // xgplayer net/helper.js (parseContentRange helper.js:91-99,
+            // getRangeResponseMismatchReason helper.js:57-82).
+            // 1. 206 + Content-Range: regex `^bytes (\d+)-(\d+)/(\d+|\*)$`.
+            // 2. first != запрошенный start (existingBytes при resume, иначе 0) или
+            //    last < first → IOException — retry downloadUrl (3x backoff) подхватит.
+            // 3. bytes=0-999999999 в URL → сервер вернёт bytes=0-(size-1)/size —
+            //    это норма (сервер отрезал end по total), НЕ ошибка.
+            // 4. Content-Length != last-first+1 → IOException (helper.js:73-79).
+            // 200 при start=0 — допустимо (сервер проигнорировал Range, тело с нуля):
+            // существующая ветка «старт с нуля» ниже не меняется.
+            var rangeTotal = -1L
+            if (isPartial) {
+                val contentRange = response.header("Content-Range")
+                if (contentRange != null) {
+                    val m = CONTENT_RANGE_REGEX.matchEntire(contentRange.trim())
+                    if (m != null) {
+                        val first = m.groupValues[1].toLong()
+                        val last = m.groupValues[2].toLong()
+                        val totalPart = m.groupValues[3]
+                        val expectedStart = if (existingBytes > 0) existingBytes else 0L
+                        if (first != expectedStart) {
+                            throw IOException(
+                                "#RANGE-VALID: 206 Content-Range \"$contentRange\": start $first " +
+                                    "!= запрошенный $expectedStart (key=$key)")
+                        }
+                        if (last < first) {
+                            throw IOException(
+                                "#RANGE-VALID: 206 Content-Range \"$contentRange\": " +
+                                    "last $last < first $first (key=$key)")
+                        }
+                        if (totalPart != "*") {
+                            rangeTotal = totalPart.toLong()
+                        }
+                        // Валидация длины тела против Content-Length (helper.js:73-79,
+                        // «content-length does not match content-range»).
+                        val declaredLen = response.header("Content-Length")?.toLongOrNull()
+                        if (declaredLen != null && declaredLen != last - first + 1) {
+                            throw IOException(
+                                "#RANGE-VALID: 206 Content-Length $declaredLen != " +
+                                    "last-first+1=${last - first + 1} (key=$key)")
+                        }
+                    }
+                    // Неразбираемый Content-Range — как в xgplayer (parseContentRange
+                    // вернул null): валидация пропускается, ответ принимается.
+                }
+            }
             // Сервер проигнорировал Range (200 OK) — начинаем с нуля.
             val append = isPartial && existingBytes > 0
             if (!append && tempFile.exists()) {
@@ -965,10 +1018,19 @@ object VideoDownloadManager {
 
             val body = response.body ?: throw RuntimeException("Empty response body")
             val contentLength = body.contentLength()
-            val totalBytes = when {
+            var totalBytes = when {
                 append && contentLength > 0 -> existingBytes + contentLength
                 contentLength > 0 -> contentLength
                 else -> -1L
+            }
+            // #RANGE-VALID (2026-12-22): если Content-Length недоступен (chunked,
+            // totalBytes <= 0), полный размер файла берём из total-части
+            // Content-Range `/\d+/` (xgplayer net/helper.js:91-99). total — полный
+            // размер: подходит и для resume (bytesRead стартует с existingBytes),
+            // и для свежей загрузки. Если Content-Length уже дал размер —
+            // подстановка не выполняется.
+            if (totalBytes <= 0 && rangeTotal > 0) {
+                totalBytes = rangeTotal
             }
             var bytesRead = if (append) existingBytes else 0L
 

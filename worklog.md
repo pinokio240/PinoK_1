@@ -1,3 +1,6 @@
+## 2026-12-22 09:08 MSK #RANGE-VALID
+- валидация 206 и Content-Range regex bytes-формата в okcdn-датасорсе и менеджере скачивания (xgplayer net/helper.js)
+- несовпадение диапазона/длины тела -> IOException, подхват grace-retry; total из Content-Range для прогресса
 ## 2026-12-22 08:55 MSK #STALL-JUMP
 - анти-зависание: детект замороженной позиции при буферизации, gap-прыжок в буфер +0.1с, эскалация seek +2/4/6/8с (xgplayer waitingTimeoutJump + gapJump)
 - VideoPlayerScreen.kt — LaunchedEffect-монитор, гарды STATE_IDLE/ENDED и duration, полный сброс при возобновлении
