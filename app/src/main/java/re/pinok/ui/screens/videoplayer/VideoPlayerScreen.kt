@@ -842,9 +842,16 @@ fun VideoPlayerScreen(
     }
 
     // Gesture state (swipe brightness/volume)
-    var gestureType by remember { mutableStateOf<String?>(null) } // "brightness" | "volume" | null
+    var gestureType by remember { mutableStateOf<String?>(null) } // "brightness" | "volume" | "seek" | null
     var brightnessLevel by remember { mutableFloatStateOf(-1f) } // -1 = not set (use system)
     var gestureValue by remember { mutableFloatStateOf(0f) } // 0..1 for overlay indicator
+
+    // #GESTURE-SEEK (2026-12-22): превью целевой позиции при горизонтальном
+    // свайпе-seek (как activeSeekNote в xgplayer mobile/index.js). null = превью
+    // скрыто; Long = целевая позиция в мс. seekPreviewBaseMs — стартовая позиция
+    // жеста, по ней считается знак направления в оверлее.
+    var seekPreviewMs by remember { mutableStateOf<Long?>(null) }
+    var seekPreviewBaseMs by remember { mutableStateOf(0L) }
 
     // Controls visibility (VK: tap to toggle, auto-hide 3s)
     var controlsVisible by remember { mutableStateOf(true) }
@@ -3565,7 +3572,8 @@ fun VideoPlayerScreen(
 
                             // ── Тап/свайп зона: ПЕРВЫЙ слой в Box (ниже по z-order). ──
                             // Обрабатывает: тап (toggle controls), двойной тап (seek ±10с),
-                            // вертикальный свайп (лево=яркость, право=громкость).
+                            // вертикальный свайп (лево=яркость, право=громкость),
+                            // горизонтальный свайп (seek с превью — #GESTURE-SEEK, 2026-12-22).
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -3578,6 +3586,11 @@ fun VideoPlayerScreen(
                                             val startPos = down.position
                                             var isDragging = false
                                             var settledGestureType: String? = null
+                                            // #GESTURE-SEEK (2026-12-22): старт и цель горизонтального
+                                            // свайпа-seek (мс). Локальные переменные жеста — пересоздаются
+                                            // на каждый проход awaitEachGesture.
+                                            var seekStartMs = 0L
+                                            var seekTargetMs = 0L
                                             var startBrightness = brightnessLevel
                                                 .takeIf { it >= 0 }
                                                 ?: run {
@@ -3588,48 +3601,109 @@ fun VideoPlayerScreen(
                                                 }
                                             var startVolume = if (isMuted) 0f else volume
 
-                                            do {
-                                                val event = awaitPointerEvent()
-                                                val change = event.changes.firstOrNull() ?: break
-                                                if (!change.pressed) {
-                                                    change.consume()
-                                                    break
-                                                }
-
-                                                val dx = change.position.x - startPos.x
-                                                val dy = change.position.y - startPos.y
-
-                                                if (!isDragging) {
-                                                    if (kotlin.math.abs(dy) > touchSlop && kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
-                                                        isDragging = true
-                                                        settledGestureType = if (startPos.x < size.width / 2f) "brightness" else "volume"
-                                                        gestureType = settledGestureType
+                                            // #GESTURE-SEEK (2026-12-22): отмена жеста (уход композиции
+                                            // плеера, перехват ввода) — сброс превью без seek. Нормальное
+                                            // отпускание обрабатывается после цикла.
+                                            try {
+                                                do {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull() ?: break
+                                                    if (!change.pressed) {
                                                         change.consume()
+                                                        break
                                                     }
-                                                } else {
-                                                    change.consume()
-                                                    val totalDy = change.position.y - startPos.y
-                                                    val fraction = (totalDy / size.height).coerceIn(-1f, 1f)
 
-                                                    if (settledGestureType == "brightness") {
-                                                        val newBrightness = (startBrightness - fraction).coerceIn(0f, 1f)
-                                                        brightnessLevel = newBrightness
-                                                        gestureValue = newBrightness
-                                                        val act = context as? android.app.Activity
-                                                        if (act != null) {
-                                                            act.window.attributes = act.window.attributes.also {
-                                                                it.screenBrightness = newBrightness
+                                                    val dx = change.position.x - startPos.x
+                                                    val dy = change.position.y - startPos.y
+
+                                                    if (!isDragging) {
+                                                        // #GESTURE-SEEK (2026-12-22): фиксация оси ОДНИМ решением за
+                                                        // жест — пороги из checkScope (xgplayer mobile/index.js,
+                                                        // packages/xgplayer/src/plugins/mobile/index.js:317-330):
+                                                        // ratio = |dx|*100/|dy| (INF при |dy| == 0). ratio >= 173
+                                                        // (|dx|/|dy| >= 1.73) -> горизонталь (seek); ratio <= 57
+                                                        // (|dx|/|dy| <= 0.57) -> вертикаль (яркость/громкость, триггер
+                                                        // не менялся); иначе ось ещё не решена и ждём дальнейших
+                                                        // движений. Решение принимается один раз и не меняется до
+                                                        // конца жеста — иначе жест дрожит между осями: диагональные
+                                                        // движения попеременно переключали бы seek и яркость/громкость.
+                                                        val absDx = kotlin.math.abs(dx)
+                                                        val absDy = kotlin.math.abs(dy)
+                                                        if (absDx > touchSlop || absDy > touchSlop) {
+                                                            val axisRatio = if (absDy > 0f) absDx * 100f / absDy else Float.MAX_VALUE
+                                                            when {
+                                                                axisRatio >= 173f -> {
+                                                                    // Горизонталь -> seek. При duration <= 0 (live или
+                                                                    // неизвестная длительность) жест игнорируем — ось
+                                                                    // остаётся нерешённой (как onTouchStart в xgplayer,
+                                                                    // mobile/index.js:393 — жест не стартует без duration).
+                                                                    if (exoPlayer.duration > 0L) {
+                                                                        isDragging = true
+                                                                        settledGestureType = "seek"
+                                                                        gestureType = "seek"
+                                                                        seekStartMs = exoPlayer.currentPosition
+                                                                        seekPreviewBaseMs = seekStartMs
+                                                                        seekTargetMs = seekStartMs
+                                                                        seekPreviewMs = seekStartMs
+                                                                        change.consume()
+                                                                    }
+                                                                }
+                                                                axisRatio <= 57f -> {
+                                                                    // Вертикаль — яркость/громкость, как раньше.
+                                                                    isDragging = true
+                                                                    settledGestureType = if (startPos.x < size.width / 2f) "brightness" else "volume"
+                                                                    gestureType = settledGestureType
+                                                                    change.consume()
+                                                                }
+                                                                // Иначе (57 < ratio < 173) — ось не решена, ждём.
                                                             }
                                                         }
+                                                    } else if (settledGestureType == "seek") {
+                                                        change.consume()
+                                                        // #GESTURE-SEEK: формула времени из xgplayer (mobile/index.js:
+                                                        // executeMove:343 и updateTime:604-619, scopeM = 0.9,
+                                                        // moveDuration = 360000): targetMs = start + dx/ширина * 0.9 * 360000.
+                                                        // Ширина — контейнера жеста (size.width), не экрана. Во время
+                                                        // драга только превью (как isTouchingSeek = false в xgplayer);
+                                                        // сам seek — один раз на отпускании.
+                                                        val widthPx = size.width.coerceAtLeast(1)
+                                                        val durMs = exoPlayer.duration
+                                                        val rawMs = seekStartMs + (dx / widthPx * 0.9f * 360_000f).toLong()
+                                                        seekTargetMs = if (durMs > 0L) {
+                                                            rawMs.coerceIn(0L, (durMs - 500L).coerceAtLeast(0L))
+                                                        } else {
+                                                            rawMs
+                                                        }
+                                                        seekPreviewMs = seekTargetMs
                                                     } else {
-                                                        val newVolume = (startVolume - fraction).coerceIn(0f, 1f)
-                                                        volume = newVolume
-                                                        gestureValue = newVolume
-                                                        isMuted = newVolume < 0.01f
-                                                        exoPlayer.volume = newVolume
+                                                        change.consume()
+                                                        val totalDy = change.position.y - startPos.y
+                                                        val fraction = (totalDy / size.height).coerceIn(-1f, 1f)
+
+                                                        if (settledGestureType == "brightness") {
+                                                            val newBrightness = (startBrightness - fraction).coerceIn(0f, 1f)
+                                                            brightnessLevel = newBrightness
+                                                            gestureValue = newBrightness
+                                                            val act = context as? android.app.Activity
+                                                            if (act != null) {
+                                                                act.window.attributes = act.window.attributes.also {
+                                                                    it.screenBrightness = newBrightness
+                                                                }
+                                                            }
+                                                        } else {
+                                                            val newVolume = (startVolume - fraction).coerceIn(0f, 1f)
+                                                            volume = newVolume
+                                                            gestureValue = newVolume
+                                                            isMuted = newVolume < 0.01f
+                                                            exoPlayer.volume = newVolume
+                                                        }
                                                     }
-                                                }
-                                            } while (true)
+                                                } while (true)
+                                            } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+                                                // #GESTURE-SEEK: превью сбрасывается, seek НЕ выполняется.
+                                                if (settledGestureType == "seek") seekPreviewMs = null
+                                                throw ce
+                                            }
 
                                             // Если не был свайп — это тап
                                             if (!isDragging) {
@@ -3653,6 +3727,15 @@ fun VideoPlayerScreen(
                                                     controlsVisible = !controlsVisible
                                                 }
                                                 lastTapTime = now
+                                            }
+
+                                            // #GESTURE-SEEK (2026-12-22): commit seek на отпускании —
+                                            // player.seekTo(цель) один раз, превью сбрасывается. Семантика
+                                            // endLastMove (xgplayer mobile/index.js:363-374): seek по
+                                            // накопленной цели pos.time на touchEnd.
+                                            if (isDragging && settledGestureType == "seek") {
+                                                exoPlayer.seekTo(seekTargetMs)
+                                                seekPreviewMs = null
                                             }
 
                                             // Скрыть индикатор жеста
@@ -3730,8 +3813,10 @@ fun VideoPlayerScreen(
                             }
 
                             // ── Gesture overlay (brightness/volume swipe) ──
+                            // #GESTURE-SEEK (2026-12-22): виден только для вертикальных жестов
+                            // ("brightness"/"volume") — "seek" рисует свой оверлей ниже.
                             VKOverlayVisibility(
-                                visible = gestureType != null,
+                                visible = gestureType == "brightness" || gestureType == "volume",
                                 enter = fadeIn(tween(100)),
                                 exit = fadeOut(tween(300)),
                                 modifier = Modifier.align(
@@ -3772,6 +3857,41 @@ fun VideoPlayerScreen(
                                     Text(
                                         text = "${(gestureValue * 100).toInt()}%",
                                         color = VK_CONTROL_TEXT, fontSize = 11.sp,
+                                    )
+                                }
+                            }
+
+                            // ── #GESTURE-SEEK (2026-12-22): превью времени при горизонтальном
+                            // свайпе-seek — по центру снизу, над панелью управления. Стиль как
+                            // у «Quality switch indicator»: тёмная плашка Color(0xB8000000),
+                            // скругление 8dp, текст VK_CONTROL_TEXT (без синего/индиго).
+                            VKOverlayVisibility(
+                                visible = seekPreviewMs != null,
+                                enter = fadeIn(tween(100)),
+                                exit = fadeOut(tween(300)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .then(overlayBottomInset)
+                                    .padding(bottom = 84.dp),
+                            ) {
+                                val previewTarget = seekPreviewMs
+                                val previewText = if (previewTarget == null) {
+                                    ""
+                                } else {
+                                    // Знак — направление свайпа от стартовой позиции жеста.
+                                    val sign = if (previewTarget >= seekPreviewBaseMs) "+" else "-"
+                                    sign + formatTime(previewTarget.toFloat()) + " / " + formatTime(durationMs)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .background(Color(0xB8000000), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                ) {
+                                    Text(
+                                        text = previewText,
+                                        color = VK_CONTROL_TEXT,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
                                     )
                                 }
                             }
