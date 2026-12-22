@@ -1,3 +1,5 @@
+## 2026-12-22 13:16 MSK #BUILD-FIX
+- SovaApp.kt:3757 - Chain.withReadTimeout в OkHttp 4.x принимает Int, а не Long - добавлен timeoutUsedMs.toInt(), значение клампится 30-60с - переполнения нет
 ## 2026-12-22 09:51 MSK #MINI-PROGRESS
 - мини-полоса прогресса 2dp при скрытых контралах — played, buffered слои в палитре VideoTimeline (xgplayer miniProgress)
 - гардь live/unknown duration, не потребляет события жестов

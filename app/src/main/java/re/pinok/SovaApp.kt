@@ -3752,7 +3752,9 @@ private class AdaptiveReadTimeoutInterceptor(
         }
 
         val effectiveChain = if (timeoutUsedMs > 0L) {
-            chain.withReadTimeout(timeoutUsedMs, TimeUnit.MILLISECONDS)
+            // OkHttp 4.x: Chain.withReadTimeout принимает Int (в отличие от callTimeout — Long);
+            // timeoutUsedMs клампится в 30-60с, переполнение Int невозможно.
+            chain.withReadTimeout(timeoutUsedMs.toInt(), TimeUnit.MILLISECONDS)
         } else {
             chain
         }
