@@ -1469,6 +1469,20 @@ fun VideoPlayerScreen(
         }
     }
 
+    // ── #STALL-JUMP (2026-12-22): состояние анти-зависания ──────────────
+    // Объявлено ДО remember-блока плеера, чтобы Player.Listener (внутри remember)
+    // и tick-цикл ниже писали в одни и те же compose-переменные:
+    // stallBufferTicks — непрерывные секунды в STATE_BUFFERING (waitingTime
+    // xgplayer waitingTimeoutJump: 15s), stallAttempts — счётчик эскалаций
+    // seek 2/4/6/8с (jumpCnt, максимум jumpCntMax: 4), stallGapJumped — флаг
+    // «gapJump уже сделан за этот эпизод буферизации» (аналог hasGap в
+    // xgplayer gapJump), lastUserSeekAtMs — отметка последнего пользовательского
+    // seek для гарди скраба (условие 5 задачи #STALL-JUMP).
+    var stallBufferTicks by remember { mutableIntStateOf(0) }
+    var stallAttempts by remember { mutableIntStateOf(0) }
+    var stallGapJumped by remember { mutableStateOf(false) }
+    var lastUserSeekAtMs by remember { mutableLongStateOf(0L) }
+
     // ── ExoPlayer ──────────────────────────────────────────────────
     // Fix #336: создаём плеер с URL из selectedQualityIndex (учитывает pref
     // пользователя), а НЕ с firstOrNull() (всегда максимальное качество).
@@ -2112,7 +2126,43 @@ fun VideoPlayerScreen(
                                         "url=${self.currentMediaItem?.localConfiguration?.uri?.toString()?.take(50)}"
                                 )
                             }
+                            // #STALL-JUMP (2026-12-22): gapJump на ВХОДЕ в буферизацию —
+                            // порт xgplayer gapJump (packages/xgplayer/src/plugins/gapJump/
+                            // index.js): буфер упёрся в playhead (bufferedPosition -
+                            // currentPosition не больше 0.3с — gapDetectionThreshold), а
+                            // впереди есть контент (bufferedPosition < duration - 0.5с) —
+                            // ОДИН микропрыжок bufferedPosition + 0.1с за эпизод
+                            // буферизации, не дожидаясь 15с waitingTimeoutJump. Повторный
+                            // вход в буферизацию без READY — только эскалация из tick-цикла
+                            // ниже (одна попытка на эпизод). Гардь: автостарт (hasStarted —
+                            // на prepare буфера ещё нет и прыгать некуда), скраб (1с после
+                            // пользовательского seek), isLoadingVideo/isSwitchingQuality
+                            // (плеер пересоздаётся/переготавливается своими механизмами).
+                            if (state == Player.STATE_BUFFERING && self.playWhenReady &&
+                                !isLoadingVideo && !isSwitchingQuality && hasStarted &&
+                                !stallGapJumped &&
+                                android.os.SystemClock.elapsedRealtime() - lastUserSeekAtMs >= STALL_USER_SEEK_GUARD_MS
+                            ) {
+                                val gapCur = self.currentPosition
+                                val gapBuffered = self.bufferedPosition
+                                val gapDuration = self.duration
+                                if (gapCur > 0L && gapDuration != C.TIME_UNSET && gapDuration > 0L &&
+                                    gapBuffered >= gapCur && gapBuffered - gapCur <= STALL_GAP_MAX_MS &&
+                                    gapBuffered < gapDuration - STALL_GAP_TAIL_GUARD_MS
+                                ) {
+                                    AppLog.i(TAG, "#STALL-JUMP: gap jump to buffered edge ${gapBuffered}ms (pos=$gapCur, ahead=${gapBuffered - gapCur}ms)")
+                                    self.seekTo(gapBuffered + STALL_GAP_SEEK_EXTRA_MS)
+                                    stallGapJumped = true
+                                    stallBufferTicks = 0
+                                }
+                            }
                             if (state == Player.STATE_READY) {
+                                // #STALL-JUMP (2026-12-22): READY — полный сброс анти-
+                                // зависания: аналог PLAYING/CANPLAY в xgplayer, отменяющих
+                                // waiting-таймер и gap-флаг (jumpCnt = 0).
+                                stallAttempts = 0
+                                stallGapJumped = false
+                                stallBufferTicks = 0
                                 playerError = null
                                 hasStarted = true
                                 // #VOL-SYNC (2026-12-08): при смене качества ABR audio
@@ -2142,6 +2192,11 @@ fun VideoPlayerScreen(
                         // reason: TRANSITION_REASON_AUTO/SEEK/REPEAT/REMOVE — нам
                         // неважно, во всех случаях индекс обновляется.
                         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                            // #STALL-JUMP (2026-12-22): смена item — новый эпизод
+                            // воспроизведения, счётчики с чистого листа.
+                            stallAttempts = 0
+                            stallGapJumped = false
+                            stallBufferTicks = 0
                             if (isSeriesMode) {
                                 currentEpisodeIndex = self.currentMediaItemIndex
                                 AppLog.d(TAG, "#VIDEO-SERIES: episode transition → idx=${self.currentMediaItemIndex} (reason=$reason)")
@@ -2162,6 +2217,14 @@ fun VideoPlayerScreen(
                     // возобновление сбрасывают флаг.
                     addListener(object : Player.Listener {
                         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                            // #STALL-JUMP (2026-12-22): новый эпизод воспроизведения
+                            // (playWhenReady -> true после паузы) — сброс попыток и
+                            // gap-флага, как PLAYING в xgplayer waitingTimeoutJump.
+                            if (playWhenReady) {
+                                stallAttempts = 0
+                                stallGapJumped = false
+                                stallBufferTicks = 0
+                            }
                             VideoPlaybackBus.focusLostPaused =
                                 !playWhenReady &&
                                     reason == androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
@@ -2264,7 +2327,12 @@ fun VideoPlayerScreen(
                             }
                             else -> 0L
                         }
-                        if (restorePos > 0L) exoPlayer.seekTo(restorePos)
+                        if (restorePos > 0L) {
+                            // #STALL-JUMP (2026-12-22): программный seek восстановления
+                            // позиции — отметка для гарди скраба, gapJump на старте не нужен.
+                            lastUserSeekAtMs = android.os.SystemClock.elapsedRealtime()
+                            exoPlayer.seekTo(restorePos)
+                        }
                     }
                     positionRestored = true
                 }
@@ -2281,87 +2349,81 @@ fun VideoPlayerScreen(
     }
 
     // ── #STALL-JUMP (2026-12-22): анти-зависание плеера ───────────────────────
-    // Порт механики xgplayer (waitingTimeoutJump + gapJump). При буферизации
-    // ExoPlayer иногда замораживает докачку: currentPosition стоит,
-    // bufferedPosition не растёт (застрявший сегмент, мёртвый CDN-коннект).
-    // seek вперёд заставляет ExoPlayer заново открыть соединение и запросить
-    // данные с новой позиции — докачка перезапускается.
-    // Мера 1 (аналог gapJump): чуть впереди есть буфер — микропрыжок на
-    // bufferedPosition + 100мс, дёшево и без потери контента.
-    // Мера 2 (аналог waitingTimeoutJump): эскалация seek +2/4/6/8с. После
-    // STALL_MAX_ATTEMPTS попыток не прыгаем — свои retry-механизмы PinoK
-    // (retryWithFreshUrl, #NET-GRACE) работают своим путём.
-    var stallUnmovedTicks by remember { mutableIntStateOf(0) }
-    var stallAttempts by remember { mutableIntStateOf(0) }
-    var stallLastCheckPos by remember { mutableLongStateOf(0L) }
-    var stallGapJumped by remember { mutableStateOf(false) }
+    // Порт механики xgplayer waitingTimeoutJump (packages/xgplayer/src/plugins/
+    // waitingTimeoutJump/index.js). При непрерывной буферизации ExoPlayer иногда
+    // замораживает докачку: currentPosition стоит, bufferedPosition не растёт
+    // (застрявший сегмент, мёртвый CDN-коннект). seek вперёд заставляет
+    // ExoPlayer заново открыть соединение и запросить данные с новой позиции —
+    // докачка перезапускается. Микропрыжок по краю буфера (gapJump) делается
+    // сразу при входе в буферизацию — см. Player.Listener в блоке создания
+    // плеера. Здесь только эскалация: STATE_BUFFERING непрерывно не меньше
+    // STALL_WAIT_MS (15s, waitingTime) → seek currentPosition + jumpSize *
+    // (попытка): 2/4/6/8с (jumpSize: 2s, максимум jumpCntMax: 4 попытки).
+    // После исчерпания попыток эстафета передаётся СУЩЕСТВУЮЩЕМУ
+    // retryWithFreshUrl — тому же триггеру, что используют пути ошибок и
+    // #NET-GRACE (fresh video.get x3 → trailer-fallback → error UI); свой
+    // механизм поверх не придумываем.
     LaunchedEffect(exoPlayer) {
         val player = exoPlayer ?: return@LaunchedEffect
         // Новый или пересозданный плеер — счётчики с чистого листа.
-        stallUnmovedTicks = 0
+        stallBufferTicks = 0
         stallAttempts = 0
-        stallLastCheckPos = 0L
         stallGapJumped = false
         while (isActive) {
             delay(1000L)
             try {
                 val state = player.playbackState
-                val cur = player.currentPosition
                 // STATE_IDLE (reset/пересоздание источника) и STATE_ENDED (конец
-                // плейлиста) — не прыгаем, только сбрасываем копящиеся тики.
+                // плейлиста) — не прыгаем, счётчик непрерывной буферизации в ноль.
                 if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
-                    stallUnmovedTicks = 0
+                    stallBufferTicks = 0
                     continue
                 }
-                // retryWithFreshUrl в процессе (isLoadingVideo) — плеер будет
-                // пересоздан с fresh URL, накопленные тики не имеют смысла.
-                if (isLoadingVideo) {
-                    stallUnmovedTicks = 0
+                // retryWithFreshUrl в процессе (isLoadingVideo) или смена качества
+                // (isSwitchingQuality) — плеер будет пересоздан/переготовлен, счётчик
+                // непрерывной буферизации не имеет смысла.
+                if (isLoadingVideo || isSwitchingQuality) {
+                    stallBufferTicks = 0
                     continue
                 }
-                val moved = kotlin.math.abs(cur - stallLastCheckPos) >= 500L
-                if (moved) {
-                    stallUnmovedTicks = 0
-                    stallLastCheckPos = cur
-                    if (state == Player.STATE_READY && player.isPlaying) {
-                        // Полный сброс: воспроизведение реально идёт — аналог
-                        // PLAYING и CANPLAY в xgplayer, отменяющих waiting-таймер.
-                        stallAttempts = 0
-                        stallGapJumped = false
-                    }
+                // Гардь скраба (условие 5): 1с после пользовательского seek
+                // буферизацию «зависанием» не считаем.
+                val scrubbing = android.os.SystemClock.elapsedRealtime() - lastUserSeekAtMs < STALL_USER_SEEK_GUARD_MS
+                if (state == Player.STATE_BUFFERING && player.playWhenReady && !scrubbing) {
+                    // Непрерывная буферизация — тик 1с (waitingTime xgplayer).
+                    stallBufferTicks++
                 } else {
-                    stallUnmovedTicks++
+                    // Буферизация прервалась (или пауза) — непрерывность нарушена.
+                    stallBufferTicks = 0
                 }
                 if (state == Player.STATE_BUFFERING && player.playWhenReady &&
-                    stallUnmovedTicks >= STALL_WAIT_MS / 1000L
+                    stallBufferTicks >= STALL_WAIT_MS / 1000L
                 ) {
                     val duration = player.duration
                     // duration <= 0 или TIME_UNSET — live или неизвестная
                     // длительность: прыгать некуда, не вмешиваемся.
                     if (duration == C.TIME_UNSET || duration <= 0L) continue
-                    val bufferedAhead = player.bufferedPosition - cur
-                    if (!stallGapJumped && bufferedAhead > 0L && bufferedAhead <= STALL_GAP_MAX_MS) {
-                        // Мера 1 — gapJump: прыжок на край буфера + 100мс
-                        // (в xgplayer gapJump: buffered.start(idx) + 0.1).
-                        AppLog.i(TAG, "#STALL-JUMP: gap jump to buffered edge ${player.bufferedPosition}ms (pos=$cur, ahead=${bufferedAhead}ms)")
-                        player.seekTo(player.bufferedPosition + STALL_GAP_SEEK_EXTRA_MS)
-                        stallGapJumped = true
-                        stallUnmovedTicks = 0
-                    } else if (stallAttempts < STALL_MAX_ATTEMPTS) {
-                        // Мера 2 — waitingTimeoutJump: эскалация размера прыжка,
+                    if (stallAttempts < STALL_MAX_ATTEMPTS) {
+                        // waitingTimeoutJump: эскалация размера прыжка,
                         // в xgplayer jumpSize * (jumpCnt + 1) даёт 2/4/6/8с.
                         val delta = STALL_JUMP_BASE_MS * (stallAttempts + 1)
-                        val target = minOf(cur + delta, duration - 1000L)
-                        if (target > cur) {
-                            AppLog.i(TAG, "#STALL-JUMP: stall jump +${delta}ms to ${target}ms (pos=$cur, attempt=${stallAttempts + 1} of $STALL_MAX_ATTEMPTS)")
+                        val target = minOf(player.currentPosition + delta, duration - 1000L)
+                        if (target > player.currentPosition) {
+                            AppLog.i(TAG, "#STALL-JUMP: stall jump +${delta}ms to ${target}ms (pos=${player.currentPosition}, attempt=${stallAttempts + 1} of $STALL_MAX_ATTEMPTS)")
                             player.seekTo(target)
                             stallAttempts++
-                            stallUnmovedTicks = 0
-                            stallGapJumped = false
+                            stallBufferTicks = 0
                         }
+                    } else if (playerError == null) {
+                        // 4 попытки (jumpCntMax) исчерпаны, буферизация продолжается —
+                        // эстафета существующему retryWithFreshUrl (тот же триггер, что
+                        // у путей ошибок и #NET-GRACE). Повторный вызов подавлен:
+                        // isLoadingVideo поднимается внутри retryWithFreshUrl, а
+                        // терминальный playerError (x3 + трейлер исчерпаны) гардится.
+                        stallBufferTicks = 0
+                        AppLog.i(TAG, "#STALL-JUMP: $STALL_MAX_ATTEMPTS jumps did not help — hand off to retryWithFreshUrl")
+                        retryWithFreshUrl(player)
                     }
-                    // stallAttempts исчерпаны — ждём: свои retry-механизмы PinoK
-                    // (retryWithFreshUrl, #NET-GRACE) работают своим путём.
                 }
             } catch (_: IllegalStateException) {
                 // Плеер released во время монитора (пересоздание, уход с экрана)
@@ -3344,6 +3406,8 @@ fun VideoPlayerScreen(
                             }
                             // ArrowLeft → seek -10s
                             Key.DirectionLeft -> {
+                                // #STALL-JUMP (2026-12-22): гардь скраба.
+                                lastUserSeekAtMs = android.os.SystemClock.elapsedRealtime()
                                 p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0))
                                 true
                             }
@@ -3352,6 +3416,8 @@ fun VideoPlayerScreen(
                                 val dur = p.duration.coerceAtLeast(0)
                                 val target = if (dur > 0) (p.currentPosition + 10_000).coerceAtMost(dur)
                                 else p.currentPosition + 10_000
+                                // #STALL-JUMP (2026-12-22): гардь скраба.
+                                lastUserSeekAtMs = android.os.SystemClock.elapsedRealtime()
                                 p.seekTo(target)
                                 true
                             }
@@ -3796,9 +3862,13 @@ fun VideoPlayerScreen(
                                                     val isLeft = startPos.x < size.width / 2f
                                                     val maxPos = if (exoPlayer.duration > 0) exoPlayer.duration else 0L
                                                     if (isLeft) {
+                                                        // #STALL-JUMP (2026-12-22): гардь скраба.
+                                                        lastUserSeekAtMs = android.os.SystemClock.elapsedRealtime()
                                                         exoPlayer.seekTo((exoPlayer.currentPosition - 10_000).coerceAtLeast(0))
                                                         seekLabel = "-10 сек"
                                                     } else {
+                                                        // #STALL-JUMP (2026-12-22): гардь скраба.
+                                                        lastUserSeekAtMs = android.os.SystemClock.elapsedRealtime()
                                                         exoPlayer.seekTo((exoPlayer.currentPosition + 10_000).coerceAtMost(maxPos))
                                                         seekLabel = "+10 сек"
                                                     }
@@ -3817,6 +3887,8 @@ fun VideoPlayerScreen(
                                             // endLastMove (xgplayer mobile/index.js:363-374): seek по
                                             // накопленной цели pos.time на touchEnd.
                                             if (isDragging && settledGestureType == "seek") {
+                                                // #STALL-JUMP (2026-12-22): гардь скраба.
+                                                lastUserSeekAtMs = android.os.SystemClock.elapsedRealtime()
                                                 exoPlayer.seekTo(seekTargetMs)
                                                 seekPreviewMs = null
                                             }
@@ -4046,6 +4118,9 @@ fun VideoPlayerScreen(
                                         durationMs = durationMs,
                                         onSeek = { fraction ->
                                             val targetMs = (fraction * durationMs).toLong()
+                                            // #STALL-JUMP (2026-12-22): гардь скраба — drag слайдера
+                                            // шлёт seek на каждый onValueChange, автопрыжки подавлены.
+                                            lastUserSeekAtMs = android.os.SystemClock.elapsedRealtime()
                                             exoPlayer.seekTo(targetMs)
                                         },
                                     )
@@ -6485,5 +6560,11 @@ private const val STALL_JUMP_BASE_MS = 2_000L
 private const val STALL_MAX_ATTEMPTS = 4
 private const val STALL_GAP_MAX_MS = 300L
 private const val STALL_GAP_SEEK_EXTRA_MS = 100L
+// STALL_GAP_TAIL_GUARD_MS — гардь «впереди есть контент»: bufferedPosition <
+// duration - 0.5с (условие gapJump задачи #STALL-JUMP, 2026-12-22).
+private const val STALL_GAP_TAIL_GUARD_MS = 500L
+// STALL_USER_SEEK_GUARD_MS — окно гарди скраба: в течение 1с после
+// пользовательского seek автопрыжки #STALL-JUMP подавлены.
+private const val STALL_USER_SEEK_GUARD_MS = 1000L
 
 private const val TAG = "VideoPlayerScreen"

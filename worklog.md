@@ -1,3 +1,5 @@
+## 2026-12-22 13:43 MSK #STALL-JUMP
+- gapJump перенесён на вход в буферизацию (buffered-cur 0.3с, хвост duration-0.5с, один прыжок за эпизод), эскалация waitingTimeoutJump 2/4/6/8с при 15с непрерывной буферизации, после 4 попыток эстафета retryWithFreshUrl
 ## 2026-12-22 13:16 MSK #BUILD-FIX
 - SovaApp.kt:3757 - Chain.withReadTimeout в OkHttp 4.x принимает Int, а не Long - добавлен timeoutUsedMs.toInt(), значение клампится 30-60с - переполнения нет
 ## 2026-12-22 09:51 MSK #MINI-PROGRESS
