@@ -2264,6 +2264,97 @@ fun VideoPlayerScreen(
         }
     }
 
+    // ── #STALL-JUMP (2026-12-22): анти-зависание плеера ───────────────────────
+    // Порт механики xgplayer (waitingTimeoutJump + gapJump). При буферизации
+    // ExoPlayer иногда замораживает докачку: currentPosition стоит,
+    // bufferedPosition не растёт (застрявший сегмент, мёртвый CDN-коннект).
+    // seek вперёд заставляет ExoPlayer заново открыть соединение и запросить
+    // данные с новой позиции — докачка перезапускается.
+    // Мера 1 (аналог gapJump): чуть впереди есть буфер — микропрыжок на
+    // bufferedPosition + 100мс, дёшево и без потери контента.
+    // Мера 2 (аналог waitingTimeoutJump): эскалация seek +2/4/6/8с. После
+    // STALL_MAX_ATTEMPTS попыток не прыгаем — свои retry-механизмы PinoK
+    // (retryWithFreshUrl, #NET-GRACE) работают своим путём.
+    var stallUnmovedTicks by remember { mutableIntStateOf(0) }
+    var stallAttempts by remember { mutableIntStateOf(0) }
+    var stallLastCheckPos by remember { mutableLongStateOf(0L) }
+    var stallGapJumped by remember { mutableStateOf(false) }
+    LaunchedEffect(exoPlayer) {
+        val player = exoPlayer ?: return@LaunchedEffect
+        // Новый или пересозданный плеер — счётчики с чистого листа.
+        stallUnmovedTicks = 0
+        stallAttempts = 0
+        stallLastCheckPos = 0L
+        stallGapJumped = false
+        while (isActive) {
+            delay(1000L)
+            try {
+                val state = player.playbackState
+                val cur = player.currentPosition
+                // STATE_IDLE (reset/пересоздание источника) и STATE_ENDED (конец
+                // плейлиста) — не прыгаем, только сбрасываем копящиеся тики.
+                if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
+                    stallUnmovedTicks = 0
+                    continue
+                }
+                // retryWithFreshUrl в процессе (isLoadingVideo) — плеер будет
+                // пересоздан с fresh URL, накопленные тики не имеют смысла.
+                if (isLoadingVideo) {
+                    stallUnmovedTicks = 0
+                    continue
+                }
+                val moved = kotlin.math.abs(cur - stallLastCheckPos) >= 500L
+                if (moved) {
+                    stallUnmovedTicks = 0
+                    stallLastCheckPos = cur
+                    if (state == Player.STATE_READY && player.isPlaying) {
+                        // Полный сброс: воспроизведение реально идёт — аналог
+                        // PLAYING и CANPLAY в xgplayer, отменяющих waiting-таймер.
+                        stallAttempts = 0
+                        stallGapJumped = false
+                    }
+                } else {
+                    stallUnmovedTicks++
+                }
+                if (state == Player.STATE_BUFFERING && player.playWhenReady &&
+                    stallUnmovedTicks >= STALL_WAIT_MS / 1000L
+                ) {
+                    val duration = player.duration
+                    // duration <= 0 или TIME_UNSET — live или неизвестная
+                    // длительность: прыгать некуда, не вмешиваемся.
+                    if (duration == C.TIME_UNSET || duration <= 0L) continue
+                    val bufferedAhead = player.bufferedPosition - cur
+                    if (!stallGapJumped && bufferedAhead > 0L && bufferedAhead <= STALL_GAP_MAX_MS) {
+                        // Мера 1 — gapJump: прыжок на край буфера + 100мс
+                        // (в xgplayer gapJump: buffered.start(idx) + 0.1).
+                        AppLog.i(TAG, "#STALL-JUMP: gap jump to buffered edge ${player.bufferedPosition}ms (pos=$cur, ahead=${bufferedAhead}ms)")
+                        player.seekTo(player.bufferedPosition + STALL_GAP_SEEK_EXTRA_MS)
+                        stallGapJumped = true
+                        stallUnmovedTicks = 0
+                    } else if (stallAttempts < STALL_MAX_ATTEMPTS) {
+                        // Мера 2 — waitingTimeoutJump: эскалация размера прыжка,
+                        // в xgplayer jumpSize * (jumpCnt + 1) даёт 2/4/6/8с.
+                        val delta = STALL_JUMP_BASE_MS * (stallAttempts + 1)
+                        val target = minOf(cur + delta, duration - 1000L)
+                        if (target > cur) {
+                            AppLog.i(TAG, "#STALL-JUMP: stall jump +${delta}ms to ${target}ms (pos=$cur, attempt=${stallAttempts + 1} of $STALL_MAX_ATTEMPTS)")
+                            player.seekTo(target)
+                            stallAttempts++
+                            stallUnmovedTicks = 0
+                            stallGapJumped = false
+                        }
+                    }
+                    // stallAttempts исчерпаны — ждём: свои retry-механизмы PinoK
+                    // (retryWithFreshUrl, #NET-GRACE) работают своим путём.
+                }
+            } catch (_: IllegalStateException) {
+                // Плеер released во время монитора (пересоздание, уход с экрана)
+                // — выходим: LaunchedEffect перезапустится с новым плеером.
+                break
+            }
+        }
+    }
+
     fun switchQuality(newIndex: Int) {
         val player = exoPlayer ?: return
         val option = qualityOptions.getOrNull(newIndex) ?: return
@@ -6077,5 +6168,17 @@ fun VideoDownloadSheet(
         }
     }
 }
+
+// #STALL-JUMP (2026-12-22): константы анти-зависания портированы из xgplayer.
+// STALL_WAIT_MS — waitingTime: 15s (packages/xgplayer/src/plugins/waitingTimeoutJump/index.js:11).
+// STALL_JUMP_BASE_MS — jumpSize: 2s (там же, строка 12); эскалация jumpSize * (jumpCnt + 1) даёт 2/4/6/8с.
+// STALL_MAX_ATTEMPTS — jumpCntMax: 4 (там же, строка 13).
+// STALL_GAP_MAX_MS — порог малого буфера, gapDetectionThreshold: 0.3s (packages/xgplayer/src/plugins/gapJump/index.js:12).
+// STALL_GAP_SEEK_EXTRA_MS — прыжок за край буфера, как buffered.start(idx) + 0.1 (gapJump/index.js:59).
+private const val STALL_WAIT_MS = 15_000L
+private const val STALL_JUMP_BASE_MS = 2_000L
+private const val STALL_MAX_ATTEMPTS = 4
+private const val STALL_GAP_MAX_MS = 300L
+private const val STALL_GAP_SEEK_EXTRA_MS = 100L
 
 private const val TAG = "VideoPlayerScreen"

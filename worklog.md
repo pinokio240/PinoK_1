@@ -1,3 +1,6 @@
+## 2026-12-22 08:55 MSK #STALL-JUMP
+- анти-зависание: детект замороженной позиции при буферизации, gap-прыжок в буфер +0.1с, эскалация seek +2/4/6/8с (xgplayer waitingTimeoutJump + gapJump)
+- VideoPlayerScreen.kt — LaunchedEffect-монитор, гарды STATE_IDLE/ENDED и duration, полный сброс при возобновлении
 ## 2026-12-21 17:26 MSK #MEDIA-NET-FIX
 - Фикс 8 ошибок компиляции после #MEDIA-NET (4217924): гвард app::mediaHttpClient.isInitialized на lateinit-свойстве ДРУГОГО класса запрещён компилятором — «Backing field of var mediaHttpClient is not accessible at this point» (доступ к backing field извне класса-владельца невозможен, ошибки во всех 7 файлах).
 - SovaApp.kt: добавлен публичный метод-гвард isMediaHttpClientInitialized — однострочник с ::mediaHttpClient.isInitialized, внутри SovaApp backing field доступен; объявление lateinit var mediaHttpClient + private set не тронуто.
