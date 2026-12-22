@@ -894,6 +894,11 @@ fun VideoPlayerScreen(
     var bufferedPositionMs by remember { mutableFloatStateOf(0f) }
     var durationMs by remember { mutableFloatStateOf(0f) }
     var isPlaying by remember { mutableStateOf(false) }
+    // #MINI-PROGRESS (2026-12-22): playbackState в compose-state — гардь
+    // мини-полосы прогресса от STATE_IDLE/STATE_ENDED (мёртвый/завершённый
+    // плеер). Обновляется в существующем Player.Listener.onPlaybackStateChanged
+    // (без нового polling) — цикл позиций не тронут.
+    var playbackState by remember { mutableIntStateOf(Player.STATE_IDLE) }
 
     // ── Fallback: video.get ────────────────────────────────────────
     // FIX: player URL от VK — это HTML-страница (video_ext.php), а не прямой .mp4.
@@ -2092,6 +2097,9 @@ fun VideoPlayerScreen(
                         }
 
                         override fun onPlaybackStateChanged(state: Int) {
+                            // #MINI-PROGRESS (2026-12-22): фиксируем состояние плеера в
+                            // compose-state (гардь мини-полосы: IDLE/ENDED — полоса скрыта).
+                            playbackState = state
                             // #VIDEO-JITTER-DIAG (2026-12-04): теперь логируем переходы
                             // READY/BUFFERING для ВСЕХ видео, а не только длинных.
                             // Частые BUFFERING на фоне смен качества = «скачки скорости».
@@ -4332,6 +4340,36 @@ fun VideoPlayerScreen(
                                 }
                             }
                         }
+
+                        // ── #MINI-PROGRESS (2026-12-22): мини-полоса прогресса при скрытых контролах ──
+                        // Порт xgplayer MiniProgress (packages/xgplayer/src/plugins/progress/
+                        // miniProgress.js): полоса высотой 2px (defaultConfig.height: 2,
+                        // miniProgress.js:15), внизу плеера (bottom: 0 — index.scss:262),
+                        // видна когда контролы неактивны (mode: 'auto' → .xgplayer-inactive,
+                        // index.scss:295-299), pointer-events: none — жесты проходят насквозь
+                        // (index.scss:263). Пока контролы видимы — рисуется полноценный
+                        // VKTimeline, полоса скрыта. Гардь live/unknown: duration <= 0 не
+                        // показываем (у live ExoPlayer.duration = TIME_UNSET < 0); IDLE/ENDED
+                        // тоже скрывают. Полоса без clickable/pointerInput — НЕ потребляет
+                        // события жестового слоя (#GESTURE-SEEK/#GESTURE-2X).
+                        VKOverlayVisibility(
+                            visible = !controlsVisible && durationMs > 0f &&
+                                playbackState != Player.STATE_IDLE &&
+                                playbackState != Player.STATE_ENDED,
+                            enter = fadeIn(tween(250)),
+                            exit = fadeOut(tween(250)),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .then(overlayBottomInset),
+                        ) {
+                            MiniProgressBar(
+                                positionMs = currentPositionMs,
+                                bufferedMs = bufferedPositionMs,
+                                durationMs = durationMs,
+                                controlsColor = controlsColor,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }
@@ -4682,6 +4720,51 @@ private fun VKTimeline(
                 }
             }
         }
+    }
+}
+
+// ── #MINI-PROGRESS (2026-12-22): мини-полоса прогресса (xgplayer miniProgress) ──
+// Два слоя поверх тусклого фона: buffered (приглушённый) под played (акцентный) —
+// аналог xg-mini-progress-cache/xg-mini-progress-played
+// (packages/xgplayer/src/plugins/progress/index.scss:276-281). Высота 2dp
+// (miniProgress.js:15 — defaultConfig.height: 2). Палитра — как в VKTimeline:
+// фон VK_SLIDER_BG, buffered = controlsColor с альфой 0.4 (xgplayer cached —
+// rgba(255,255,255,.50), style/variable.scss:8), played = controlsColor.
+// Без clickable/pointerInput — события не потребляются (pointer-events: none
+// в xgplayer, index.scss:263): жесты #GESTURE-SEEK/#GESTURE-2X работают поверх.
+@Composable
+private fun MiniProgressBar(
+    positionMs: Float,
+    bufferedMs: Float,
+    durationMs: Float,
+    // #CTRL-COLOR: единая палитра с VKTimeline — played-слой и буфер того же
+    // пресетного цвета, что и основная полоса при видимых контролах.
+    controlsColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    // Защита деления: duration <= 0 (live/unknown/нет метаданных) — fractions 0,
+    // слои пустые (в xgplayer update() при !duration — early return,
+    // miniProgress.js:51-53).
+    val playedFraction = if (durationMs > 0f) (positionMs / durationMs).coerceIn(0f, 1f) else 0f
+    val bufferedFraction = if (durationMs > 0f) (bufferedMs / durationMs).coerceIn(0f, 1f) else 0f
+    Box(modifier = modifier.height(2.dp)) {
+        // Фоновый трек — тусклый (как VKTimeline background, bars.s-1m).
+        Box(modifier = Modifier.fillMaxSize().background(VK_SLIDER_BG))
+        // Buffered-слой — приглушённый controlsColor 0.4 (xgplayer cached:
+        // rgba(255,255,255,.50) — variable.scss:8; альфа 0.4 — палитра VKTimeline).
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(bufferedFraction)
+                .fillMaxHeight()
+                .background(controlsColor.copy(alpha = 0.4f)),
+        )
+        // Played-слой — акцентный controlsColor (как VKTimeline played-бокс).
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(playedFraction)
+                .fillMaxHeight()
+                .background(controlsColor),
+        )
     }
 }
 
