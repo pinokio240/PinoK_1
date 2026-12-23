@@ -122,8 +122,8 @@ import re.pinok.util.toCountString
 
 /** Размер страницы комментариев (VK web: count=20). */
 private const val PAGE_SIZE = 20
-/** Порог showmoretext: комментарии длиннее обрезаются до превью. */
-private const val SHOWMORE_THRESHOLD = 200
+/** #CMT-FULL (2026-12-23): Порог showmoretext: «очень длинные» комментарии обрезаются до превью. */
+private const val SHOWMORE_THRESHOLD = 1000
 /** Максимум кнопок пагинации в ряд (1..10), далее «…» + последняя страница. */
 private const val MAX_PAGINATION_BUTTONS = 10
 
@@ -139,7 +139,7 @@ private const val MAX_PAGINATION_BUTTONS = 10
  *  - вложения: media-grid (photos 80dp, radius 8dp) + doc (40dp icon + title + ext);
  *  - like без счётчика (только иконка, как like_outline_16 в VK web);
  *  - owner-name кликабельная ссылка (TextButton, primary);
- *  - showmoretext для длинных комментариев (>200 символов, «Показать полностью»);
+ *  - showmoretext: дефолт «развёрнуто», «Свернуть» для очень длинных (>1000 символов) (#CMT-FULL);
  *  - sort dropdown «Сначала старые/новые» (TextButton + ArrowDropDown, НЕ glyph).
  *
  * #B-FIX-5 (по снапшоту HTML3): 3 расхождения закрыты:
@@ -1953,7 +1953,7 @@ internal fun pluralComments(n: Int): String {
  * #B-FIX-2 (AUDIT-BOARD-SNAP-VS-CODE): по снапшоту VK web —
  *  - аватар 28dp + имя автора (из [authors] — profiles[]), кликабельное (TextButton primary);
  *  - лайк со счётчиком при likesCount>0 (как VK web: Favorite/FavoriteBorder + число);
- *  - showmoretext для длинных комментариев (>200 символов, «Показать полностью»/«Свернуть»);
+ *  - showmoretext: дефолт «развёрнуто», «Свернуть» для очень длинных (>1000 символов) (#CMT-FULL);
  *  - вложения: photo media-grid (80dp, RoundedCornerShape 8dp) + doc (40dp icon + title + ext).
  *
  * #B-FIX-5 (по снапшоту HTML3): meta-row = date + «Ответить» (отдельная TextButton,
@@ -1989,8 +1989,10 @@ private fun BoardCommentCard(
            else "Сообщество #${-comment.creatorId}"
     val authorPhoto = author?.photo100
     var showMenu by remember { mutableStateOf(false) }
-    // #B-FIX-2: showmoretext — свёрнутый длинный текст комментария.
-    var expanded by remember { mutableStateOf(false) }
+    // #CMT-FULL (2026-12-23): дефолт «развёрнуто» — полный текст, как в VK;
+    // «Свернуть» остаётся только для очень длинных (> SHOWMORE_THRESHOLD).
+    // Ключ comment.id — состояние не перетекает между карточками при пагинации.
+    var expanded by remember(comment.id) { mutableStateOf(true) }
     // B-FIX-B: ctx для Toast/Clipboard в меню «Скопировать ссылку».
     val ctx = LocalContext.current
 

@@ -761,8 +761,12 @@ object VkNotificationsNotifier {
                         if (wantBigPic && !photoUrl.isNullOrBlank()) {
                             // §45: BigPicture — 1024px для full-width картинки в шторке
                             // (раньше 192px → пиксельное/мыльное изображение).
+                            // #CMT-FULL (2026-12-23): BigPicture не затирает BigTextStyle,
+                            // когда есть текст комментария — иначе раскрытый push показывает
+                            // только картинку.
+                            val hasCommentText = item.bubbleText.isNotBlank() || item.replyText.isNotBlank()
                             val picBmp = loadBitmap(photoUrl, targetPx = 1024)
-                            if (picBmp != null) {
+                            if (picBmp != null && !hasCommentText) {
                                 // §45: BigPicture с senderName как bigContentTitle +
                                 // actionVerb как summaryText (серая строка снизу).
                                 builder.setStyle(
@@ -995,7 +999,19 @@ object VkNotificationsNotifier {
             else -> {
                 // "full"
                 val maxLen = snap.pushPreviewLength.coerceIn(0, 200)
-                if (item.parentText.isBlank() || maxLen == 0) {
+                // #CMT-FULL (2026-12-23): текст комментария/ответа в push целиком,
+                // как в VK (BigTextStyle на 664-666 уже стоит). Приоритет:
+                // bubbleText (redesign: комментарий к посту/клипу/видео),
+                // replyText (legacy: ответ на комментарий), иначе прежний parentText.
+                // Переносы \n внутри meaningful сохраняются — BigTextStyle рендерит их.
+                val meaningful = when {
+                    item.bubbleText.isNotBlank() -> stripHtmlForPush(item.bubbleText)
+                    item.replyText.isNotBlank() -> stripHtmlForPush(item.replyText)
+                    else -> ""
+                }
+                if (meaningful.isNotBlank()) {
+                    "$actionVerb: $meaningful"
+                } else if (item.parentText.isBlank() || maxLen == 0) {
                     actionVerb
                 } else {
                     // #PUSH-BR (2026-12-02): чистим HTML от VK (сырой «<br>» в превью).

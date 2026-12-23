@@ -625,9 +625,7 @@ fun AdminCommentsScreen(
                         reply.comment.text,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(bottom = 8.dp),
-                        // #ADMIN-DIALOG-OVERFLOW: длинный комментарий не рвёт диалог.
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis,
+                        // #CMT-FULL (2026-12-23): текст комментария целиком — Column диалога уже в verticalScroll (#ADMIN-DIALOG-OVERFLOW), обрезка не нужна.
                     )
                     // Поле + кнопка-переключатель пикера эмодзи/стикеров.
                     Row(verticalAlignment = Alignment.CenterVertically) {

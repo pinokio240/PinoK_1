@@ -1,3 +1,5 @@
+## 2026-12-23 16:27 MSK #CMT-FULL
+- развёрнутые комментарии/ответы по VK-модели: темы обсуждений — дефолт expanded=true (порог 200→1000), уведомления — сняты maxLines/ellipsis (текст/ответ/bubble), bubble-текст клип/видео всегда полным блоком под превью, push — текст комментария целиком (bubbleText→replyText без take, BigTextStyle, BigPicture-guard), legacy-парсер и плашка «Ответ отправлен» без take(80), админ-диалог ответа без maxLines=6
 ## 2026-12-23 14:53 MSK #CTRL-GREEN
 - цвет элементов управления по умолчанию зелёный: дефолт videoControlsColor auto→green (0xFF66BB6A) в SovaPrefs и Snapshot, fallback-дефолты синхронизированы в VideoPlayerScreen и VideoPipActivity, пресет auto остался в настройках
 ## 2026-12-22 13:43 MSK #STALL-JUMP

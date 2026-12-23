@@ -10423,7 +10423,8 @@ class VKApiClient(
             type == "friend_accepted" -> "$names принял(а) вашу заявку в друзья"
             type == "friend_requested" -> "$names хочет добавить вас в друзья"
             type == "comment" -> "$names прокомментировал(и) вашу запись"
-            type == "reply_comment" -> "$names ответил(и) на ваш комментарий: ${replyText.take(80)}"
+            // #CMT-FULL (2026-12-23): текст ответа целиком — как в VK (legacy notifications.get).
+            type == "reply_comment" -> "$names ответил(и) на ваш комментарий: $replyText"
             type == "copy" -> "$names скопировал(и) вашу запись на свою стену"
             type == "wall" -> "$names написал(и) на вашей стене: ${parentText.take(80)}"
             type.startsWith("mention") -> "$names упомянул(и) вас"

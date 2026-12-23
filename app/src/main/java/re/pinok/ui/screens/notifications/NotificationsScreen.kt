@@ -1571,8 +1571,6 @@ private fun NotificationCard(
                     text = displayLinkified,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -1733,17 +1731,13 @@ private fun NotificationCard(
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
 
-            // VK-WEB-CARD: bubbleText — отдельным блоком когда НЕТ attachments
-            // (overlay только для превью). Если attachments есть — bubbleText рендерится
-            // как overlay на превью (см. AttachmentThumb ниже).
-            if (item.bubbleText.isNotBlank() && item.attachments.isEmpty()) {
+            // #CMT-FULL (2026-12-23): bubbleText — всегда полным блоком под превью, как в VK web; overlay на миниатюре сохранён.
+            if (item.bubbleText.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier
@@ -1763,8 +1757,6 @@ private fun NotificationCard(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

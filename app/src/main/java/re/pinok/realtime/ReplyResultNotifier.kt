@@ -34,19 +34,17 @@ object ReplyResultNotifier {
     private val handler = Handler(Looper.getMainLooper())
 
     /**
-     * Показать успешный результат: «✓ Ответ отправлен» + превью текста.
+     * Показать успешный результат: «✓ Ответ отправлен» + полный текст ответа.
      * Auto-cancel через 3 секунды.
      *
      * @param notifId ID исходного notification (обновляем in-place).
-     * @param replyText текст ответа (для превью, обрезается до 80 символов).
+     * @param replyText полный текст ответа (без обрезки — #CMT-FULL (2026-12-23)).
      */
     fun showSuccess(context: Context, notifId: Int, replyText: String) {
         try {
-            val preview = if (replyText.length > 80) {
-                replyText.take(80) + "…"
-            } else {
-                replyText
-            }
+            // #CMT-FULL (2026-12-23): полный текст ответа в плашку — как в VK;
+            // свёрнутое состояние обрежет Android сам, раскрытие — BigTextStyle ниже.
+            val preview = replyText
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("✓ Ответ отправлен")
