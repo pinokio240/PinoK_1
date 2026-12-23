@@ -1237,19 +1237,21 @@ fun VideoPlayerScreen(
     // #CTRL-COLOR (2026-12-21): цвет элементов управления (значки/полоса/время) —
     // синхронно из prefsSnapshot, паттерн autoplayEnabled выше. "auto" → null →
     // прежний VK_WHITE; пресеты в VideoControlsTheme.
+    // #CTRL-GREEN (2026-12-22): дефолт ключа "auto" → "green" (запрос пользователя).
     val controlsColor = remember(resolvedVideo) {
         VideoControlsTheme.colorFor(
-            app.prefsSnapshot?.videoControlsColor ?: "auto"
+            app.prefsSnapshot?.videoControlsColor ?: "green"
         ) ?: VK_WHITE
     }
 
     // #CTRL-COLOR (2026-12-21): время у полосы («текущее / общее») — пресет
     // перекрашивает и серый дефолт #VIDEO-TEXT-GRAY — VK_CONTROL_TEXT,
-    // 0xFFB8B8BC; при «auto» резолвер даёт null → прежний серый сохраняется,
-    // прежний вид плеера не меняется.
+    // 0xFFB8B8BC; при «auto» резолвер даёт null → прежний серый сохраняется.
+    // #CTRL-GREEN (2026-12-22): дефолт ключа "auto" → "green" (запрос пользователя),
+    // теперь время у полосы зелёное по умолчанию.
     val timeTextColor = remember(resolvedVideo) {
         VideoControlsTheme.colorFor(
-            app.prefsSnapshot?.videoControlsColor ?: "auto"
+            app.prefsSnapshot?.videoControlsColor ?: "green"
         ) ?: VK_CONTROL_TEXT
     }
 

@@ -1,3 +1,5 @@
+## 2026-12-23 14:53 MSK #CTRL-GREEN
+- цвет элементов управления по умолчанию зелёный: дефолт videoControlsColor auto→green (0xFF66BB6A) в SovaPrefs и Snapshot, fallback-дефолты синхронизированы в VideoPlayerScreen и VideoPipActivity, пресет auto остался в настройках
 ## 2026-12-22 13:43 MSK #STALL-JUMP
 - gapJump перенесён на вход в буферизацию (buffered-cur 0.3с, хвост duration-0.5с, один прыжок за эпизод), эскалация waitingTimeoutJump 2/4/6/8с при 15с непрерывной буферизации, после 4 попыток эстафета retryWithFreshUrl
 ## 2026-12-22 13:16 MSK #BUILD-FIX

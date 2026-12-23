@@ -179,13 +179,15 @@ class VideoPipActivity : ComponentActivity() {
     // заголовок и seek-полоса. Резолвим из snapshot-префов ОДИН РАЗ на жизнь
     // активити (PiP живёт в том же процессе). Если SovaApp ещё не
     // инициализирован — get() бросает исключение, fallback прежний белый.
+    // #CTRL-GREEN (2026-12-22): дефолт "auto" → "green" (запрос пользователя);
+    // fallback при недоступном префе — тоже зелёный, консистентно с плеером.
     private val controlsColor: Color by lazy {
         try {
             re.pinok.SovaApp.get().prefsSnapshot?.videoControlsColor
                 ?.let { VideoControlsTheme.colorFor(it) }
         } catch (e: Exception) {
             null
-        } ?: Color.White
+        } ?: VideoControlsTheme.colorFor("green") ?: Color.White
     }
 
     private val pipReceiver = object : BroadcastReceiver() {
@@ -286,7 +288,7 @@ class VideoPipActivity : ComponentActivity() {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // #CTRL-COLOR (2026-12-21): цвет контролов PiP из префа
-                        // videoControlsColor (дефолт «auto» — прежний белый).
+                        // videoControlsColor. #CTRL-GREEN (2026-12-22): дефолт «green».
                         IconButton(onClick = {
                             // #PIP-RETURN-POST: возвращаем в приложение (на пост),
                             // не на home screen. returnToApp сохранит позицию и
@@ -471,7 +473,7 @@ class VideoPipActivity : ComponentActivity() {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // #CTRL-COLOR (2026-12-21): цвет контролов PiP из префа
-                        // videoControlsColor (дефолт «auto» — прежний белый).
+                        // videoControlsColor. #CTRL-GREEN (2026-12-22): дефолт «green».
                         IconButton(onClick = {
                             // #PIP-RETURN-POST: возвращаем в приложение (на пост).
                             returnToApp()

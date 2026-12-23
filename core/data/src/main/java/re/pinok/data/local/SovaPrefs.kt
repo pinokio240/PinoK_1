@@ -649,9 +649,10 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
             // прежнее поведение (1x) для новых/мигрировавших установок.
             videoPlaybackRate = p[Keys.VIDEO_PLAYBACK_RATE] ?: 1.0f,
             // #CTRL-COLOR (2026-12-21): цвет элементов управления видео-плеера
-            // (значки/полоса прокрутки/время). Ключ пресета из VideoControlsTheme;
-            // "auto" = прежний белый дефолт, полная обратная совместимость.
-            videoControlsColor = p[Keys.VIDEO_CONTROLS_COLOR] ?: "auto",
+            // (значки/полоса прокрутки/время). Ключ пресета из VideoControlsTheme.
+            // #CTRL-GREEN (2026-12-22): дефолт сменён "auto" → "green" (запрос
+            // пользователя — зелёные контролы); "auto" остался пресетом в настройках.
+            videoControlsColor = p[Keys.VIDEO_CONTROLS_COLOR] ?: "green",
             // Волна 31 #AUDIO-BG-PAGER: чекпоинт фоновой пагинации «Моя музыка».
             // Серверный offset последней успешной страницы (0 = не начинали/новая
             // библиотека) — после перезапуска процесса пейджер продолжает с него
@@ -2215,8 +2216,8 @@ class SovaPrefs(context: Context, debugDefault: Boolean = false) {
          * VKSettingsPopup.onPlaybackRateSelected. Range 0.25..4.0.
          */
         val videoPlaybackRate: Float = 1.0f,
-        /** #CTRL-COLOR (2026-12-21): цвет контролов плеера — ключ пресета (default "auto" = белый). */
-        val videoControlsColor: String = "auto",
+        /** #CTRL-COLOR (2026-12-21): цвет контролов плеера — ключ пресета. #CTRL-GREEN (2026-12-22): default "green" (запрос пользователя). */
+        val videoControlsColor: String = "green",
         // Волна 31 #AUDIO-BG-PAGER: чекпоинт фоновой пагинации «Моя музыка».
         // Поля с дефолтом (прецедент callsDnsPinIp ниже) — существующие
         // именованные конструкторы Snapshot в чужих файлах собираются без правок.
