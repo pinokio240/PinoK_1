@@ -84,6 +84,13 @@ class ClipPlayer(
     private var playWhenReadyOverride: Boolean = true
     private var currentVolume: Float = 1f
 
+    // #NET-RESUME: оффлайн-ожидание — сбой был сетевым, а сеть целиком недоступна.
+    private var waitingForNetwork: Boolean = false
+    // #NET-RESUME: позиция на момент сетевого сбоя — для автопродолжения.
+    private var netResumePositionMs: Long = -1L
+    // #NET-RESUME: коллектор isOnlineFlow — отменяется в release().
+    private var netResumeJob: Job? = null
+
     @Volatile
     private var released: Boolean = false
 
@@ -359,6 +366,12 @@ class ClipPlayer(
         if (released) return
         released = true
         cancelSourceTimeout()
+        // #NET-RESUME: снимаем коллектор сети при освобождении плеера.
+        val nrJob = netResumeJob
+        if (nrJob != null) {
+            nrJob.cancel()
+            netResumeJob = null
+        }
         try {
             val p = player
             if (p != null) p.release()
@@ -370,6 +383,50 @@ class ClipPlayer(
         sources = emptyList()
         filesMap = emptyMap()
         sourceIndex = -1
+    }
+
+    // #NET-RESUME: доступ к SovaApp.networkObserver без жёсткой зависимости —
+    // applicationContext может не быть SovaApp или lateinit ещё не готов:
+    // считаем онлайн, чтобы НЕ ломать существующую логику ретраев.
+    private fun networkIsOnline(): Boolean {
+        return try {
+            val app = context.applicationContext as? re.pinok.SovaApp
+            if (app == null) true else app.networkObserver.isOnline()
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    // #NET-RESUME: одноразовый коллектор isOnlineFlow (свой ConnectivityManager
+    // НЕ регистрируем) — при возврате сети перезапускаем ТЕКУЩИЙ источник через
+    // существующий startCurrentSource() и возвращаем позицию на момент сбоя.
+    private fun startNetworkResumeWatcher() {
+        if (netResumeJob != null) return
+        val app = context.applicationContext as? re.pinok.SovaApp
+        if (app == null) return
+        netResumeJob = uiScope.launch {
+            try {
+                app.networkObserver.isOnlineFlow.collect { online ->
+                    if (!online) return@collect
+                    if (released) return@collect
+                    if (!waitingForNetwork) return@collect
+                    waitingForNetwork = false
+                    val p = player
+                    if (p == null) return@collect
+                    val resumePos = netResumePositionMs
+                    netResumePositionMs = -1L
+                    AppLog.i(TAG, "#NET-RESUME: сеть восстановилась — перезапуск источника с позиции ${resumePos}ms")
+                    startCurrentSource()
+                    if (resumePos > 1_000L) {
+                        try { p.seekTo(resumePos) } catch (_: Exception) {}
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // #NET-RESUME: наблюдатель сети недоступен — ожидание прекращаем молча.
+            }
+        }
     }
 
     /** Player.Listener: onFirstFrame, сталлы и failover по IO-ошибкам. */
@@ -432,6 +489,17 @@ class ClipPlayer(
             AppLog.e(TAG, "onPlayerError: code=${error.errorCode} (${error.errorCodeName}) msg=${error.message} cause=${error.cause?.message}", error)
             if (released) return
             if (isIoError(error.errorCode)) {
+                // #NET-RESUME: сеть целиком недоступна — failover-цепочка бессмысленна
+                // (все prepare упадут и приведут к тупику onError) — переходим в
+                // ожидание восстановления сети (VK-стиль, без тупика «Повторить»).
+                if (!networkIsOnline()) {
+                    waitingForNetwork = true
+                    val p = player
+                    val pos = if (p == null) 0L else p.currentPosition
+                    netResumePositionMs = pos.coerceAtLeast(0L)
+                    startNetworkResumeWatcher()
+                    return
+                }
                 handleIoError()
             } else {
                 callbacks.onError(error)

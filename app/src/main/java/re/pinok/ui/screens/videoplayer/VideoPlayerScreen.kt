@@ -1351,6 +1351,13 @@ fun VideoPlayerScreen(
     // STATE_READY. После 2 неудач → fall through к retryWithFreshUrl / error UI.
     var ioRetryCount by remember(resolvedVideo) { mutableIntStateOf(0) }
 
+    // #NET-RESUME: последний сбой был сетевым — при возврате сети автопродолжаем.
+    var netResumePending by remember(resolvedVideo) { mutableStateOf(false) }
+    // #NET-RESUME: оффлайн-ожидание — сеть недоступна, плеер не пересоздаём.
+    var waitingForNetwork by remember(resolvedVideo) { mutableStateOf(false) }
+    // #NET-RESUME: позиция для автопродолжения — -1 значит «снапшота нет».
+    var netResumePositionMs by remember(resolvedVideo) { mutableLongStateOf(-1L) }
+
     // FIX: player URL от VK — это HTML-страница (video_ext.php), а не прямой видеофайл.
     // ExoPlayer не может воспроизвести HTML. Используем player URL ТОЛЬКО как
     // абсолютный last-resort, и только если нет прямой .mp4/.m3u8 ссылки.
@@ -1484,6 +1491,18 @@ fun VideoPlayerScreen(
     var stallAttempts by remember { mutableIntStateOf(0) }
     var stallGapJumped by remember { mutableStateOf(false) }
     var lastUserSeekAtMs by remember { mutableLongStateOf(0L) }
+
+    // #39 C2 + #NET-RESUME: ключ позиции видео поднят ВЫШЕ remember-блока
+    // плеера — listener onPlayerError сохраняет позицию через
+    // PlaybackPositionStore сразу при сетевом сбое, поэтому ключ нужен
+    // до создания ExoPlayer. Ключи remember прежние (resolvedVideo, okMetadata).
+    val videoPosKey = remember(resolvedVideo, okMetadata) {
+        // OK-IMPL-1 (Stage 3b): для OK-видео ключ позиции — "ok_<movieId>",
+        // т.к. ownerId/videoId из VK не соответствуют реальному OK movie.
+        val metaPos = okMetadata
+        if (metaPos != null) "ok_${metaPos.movieId}"
+        else re.pinok.media.PlaybackPositionStore.videoKey(resolvedVideo.ownerId, resolvedVideo.id)
+    }
 
     // ── ExoPlayer ──────────────────────────────────────────────────
     // Fix #336: создаём плеер с URL из selectedQualityIndex (учитывает pref
@@ -1789,6 +1808,9 @@ fun VideoPlayerScreen(
                             val isIoNetworkErrorVideo = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                                 error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                                 error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                            // #NET-RESUME: снапшот позиции при ошибке — плеер может уйти
+                            // в STATE_IDLE, а позиция нужна для сохранения и автопродолжения.
+                            val errPositionMs = self.currentPosition.coerceAtLeast(0L)
                             if (retryCount >= 5) {
                                 // #VIDEO-TRAILER-FALLBACK (Step 4): copyright-restricted
                                 // видео — VK отдаёт только 30s trailer URL в files["trailer"].
@@ -2033,8 +2055,18 @@ fun VideoPlayerScreen(
                                 // (retryWithFreshUrl / error UI).
                                 ioRetryCount += 1
                                 val attempt = ioRetryCount
-                                val savedPosition = self.currentPosition.coerceAtLeast(0L)
+                                // #NET-RESUME: позиция берётся из снапшота errPositionMs —
+                                // тот же мгновенный срез, без повторного чтения у плеера.
+                                val savedPosition = errPositionMs
                                 val savedSpeed = self.playbackParameters.speed
+                                // #NET-RESUME: помечаем сетевой сбой для автопродолжения —
+                                // если grace-retry не спасёт, продолжим после возврата сети.
+                                netResumePending = true
+                                netResumePositionMs = errPositionMs
+                                // #NET-RESUME: фиксируем позицию немедленно (savePosition +
+                                // flush), чтобы не потерять её в STATE_IDLE при уходе с экрана.
+                                re.pinok.media.PlaybackPositionStore.savePosition(videoPosKey, errPositionMs)
+                                re.pinok.media.PlaybackPositionStore.flush()
                                 AppLog.w(TAG, "#NET-GRACE: video IO network error (code=${error.errorCode} ${error.errorCodeName}) — retry $attempt/2 after 1.5s (no fresh fetch, pos=$savedPosition)")
                                 playerError = "Сетевая ошибка — восстановление…"
                                 isSwitchingQuality = false
@@ -2055,6 +2087,9 @@ fun VideoPlayerScreen(
                                         AppLog.w(TAG, "#NET-GRACE: video retry $attempt/2 failed: ${e.message}")
                                     }
                                 }
+                            } else if (!app.networkObserver.isOnline()) { // #NET-RESUME: сеть недоступна — ждём восстановления вместо тупика
+                                waitingForNetwork = true
+                                playerError = null
                             } else {
                                 playerError = "Ошибка видео: ${error.errorCodeName}. Повторная попытка…"
                                 retryWithFreshUrl(self)
@@ -2184,6 +2219,12 @@ fun VideoPlayerScreen(
                                 // IO-network retry. Следующая транзиентная ошибка снова получит
                                 // 2 grace-попытки.
                                 ioRetryCount = 0
+                                // #NET-RESUME: воспроизведение восстановилось — снимаем
+                                // оффлайн-ожидание и пометку автопродолжения (иначе оверлей
+                                // «Нет сети» останется висеть после самовосстановления плеера).
+                                waitingForNetwork = false
+                                netResumePending = false
+                                netResumePositionMs = -1L
                             }
                         }
 
@@ -2248,13 +2289,6 @@ fun VideoPlayerScreen(
     // а не по autoplayEnabled (настройка автозапуска при открытии — не пауз-память).
     var wasPlayingBeforeStop by remember { mutableStateOf(false) }
     var lastVideoSaveTs by remember { mutableLongStateOf(0L) }
-    val videoPosKey = remember(resolvedVideo, okMetadata) {
-        // OK-IMPL-1 (Stage 3b): для OK-видео ключ позиции — "ok_<movieId>",
-        // т.к. ownerId/videoId из VK не соответствуют реальному OK movie.
-        val metaPos = okMetadata
-        if (metaPos != null) "ok_${metaPos.movieId}"
-        else re.pinok.media.PlaybackPositionStore.videoKey(resolvedVideo.ownerId, resolvedVideo.id)
-    }
 
     // Update position/state for custom controls + save/restore playback position (#39 C2)
     LaunchedEffect(exoPlayer) {
@@ -2350,6 +2384,43 @@ fun VideoPlayerScreen(
         }
     }
 
+    // #NET-RESUME: автопродолжение воспроизведения после восстановления сети.
+    // Коллектим СУЩЕСТВУЮЩИЙ isOnlineFlow из SovaApp.networkObserver (свой
+    // ConnectivityManager НЕ регистрируем — паттерн как в SovaApp keepAliveScope).
+    // При возврате сети и плеере в STATE_IDLE (упал после сетевой ошибки) —
+    // prepare + seekTo на сохранённую позицию + play. VK-стиль: без тупика
+    // «Повторить», оверлей «Нет сети» уходит сам.
+    LaunchedEffect(exoPlayer) {
+        app.networkObserver.isOnlineFlow.collect { online ->
+            if (!online) return@collect
+            val p = exoPlayer ?: return@collect
+            val idle = p.playbackState == Player.STATE_IDLE
+            if (waitingForNetwork || (netResumePending && idle)) {
+                val resumePos = if (netResumePositionMs > 1_000L) netResumePositionMs
+                else re.pinok.media.PlaybackPositionStore.getPosition(videoPosKey) // #NET-RESUME: fallback на сохранённую позицию
+                if (idle) {
+                    try {
+                        val savedSpeed = p.playbackParameters.speed
+                        p.prepare()
+                        if (resumePos > 1_000L) p.seekTo(resumePos)
+                        p.setPlaybackSpeed(savedSpeed)
+                        p.playWhenReady = true
+                    } catch (_: Exception) {
+                        // #NET-RESUME: плеер мог быть освобождён — молча выходим
+                    }
+                }
+                ioRetryCount = 0
+                stallBufferTicks = 0
+                stallAttempts = 0
+                stallGapJumped = false
+                playerError = null
+                waitingForNetwork = false
+                netResumePending = false
+                netResumePositionMs = -1L
+            }
+        }
+    }
+
     // ── #STALL-JUMP (2026-12-22): анти-зависание плеера ───────────────────────
     // Порт механики xgplayer waitingTimeoutJump (packages/xgplayer/src/plugins/
     // waitingTimeoutJump/index.js). При непрерывной буферизации ExoPlayer иногда
@@ -2423,8 +2494,15 @@ fun VideoPlayerScreen(
                         // isLoadingVideo поднимается внутри retryWithFreshUrl, а
                         // терминальный playerError (x3 + трейлер исчерпаны) гардится.
                         stallBufferTicks = 0
-                        AppLog.i(TAG, "#STALL-JUMP: $STALL_MAX_ATTEMPTS jumps did not help — hand off to retryWithFreshUrl")
-                        retryWithFreshUrl(player)
+                        if (!app.networkObserver.isOnline()) { // #NET-RESUME: при обрыве сети не бьём в API — переходим в ожидание
+                            waitingForNetwork = true
+                            netResumePending = true
+                            netResumePositionMs = player.currentPosition.coerceAtLeast(0L)
+                            playerError = null
+                        } else {
+                            AppLog.i(TAG, "#STALL-JUMP: $STALL_MAX_ATTEMPTS jumps did not help — hand off to retryWithFreshUrl")
+                            retryWithFreshUrl(player)
+                        }
                     }
                 }
             } catch (_: IllegalStateException) {
@@ -2568,7 +2646,12 @@ fun VideoPlayerScreen(
         onDispose {
             // #39 C2: save final video position before release.
             exoPlayer?.let { player ->
-                if (player.playbackState == Player.STATE_READY) {
+                // #NET-RESUME: сохраняем позицию и в STATE_IDLE (оффлайн-ожидание,
+                // currentPosition > 0) — прежний gate только с STATE_READY терял
+                // позицию при уходе с экрана в режиме ожидания сети.
+                if (player.playbackState == Player.STATE_READY ||
+                    (player.playbackState == Player.STATE_IDLE && player.currentPosition > 0L)
+                ) {
                     val pos = player.currentPosition
                     val dur = player.duration
                     if (dur > 0 && pos >= dur * 0.95) {
@@ -3489,6 +3572,17 @@ fun VideoPlayerScreen(
                             CircularProgressIndicator(color = VK_WHITE)
                             Spacer(modifier = Modifier.height(12.dp))
                             Text("Загрузка видео…", color = VK_TEXT_SECONDARY, fontSize = 14.sp)
+                        }
+                    }
+                    waitingForNetwork -> {
+                        // #NET-RESUME: оффлайн-ожидание без тупика — VK-стиль (без
+                        // кнопки «Повторить»: продолжится автоматически при возврате сети)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Filled.CloudOff, null, tint = VK_TEXT_SECONDARY, modifier = Modifier.size(48.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text("Нет сети — воспроизведение продолжится автоматически", color = VK_WHITE, fontSize = 14.sp)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            CircularProgressIndicator(color = VK_WHITE, modifier = Modifier.size(22.dp))
                         }
                     }
                     currentQualityUrl == null || exoPlayer == null -> {

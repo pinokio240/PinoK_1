@@ -1,3 +1,5 @@
+## 2026-12-26 12:48 MSK #NET-RESUME
+#NET-RESUME: сохранение позиции при сетевом сбое через PlaybackPositionStore (savePosition+flush сразу при onPlayerError, gate onDispose расширен на STATE_IDLE с pos>0), режим оффлайн-ожидания waitingForNetwork вместо тупика Повторить — grace-retry исчерпан или STALL-JUMP 4 прыжка при отсутствии сети не бьют retryWithFreshUrl, автопродолжение через коллект isOnlineFlow: STATE_IDLE + prepare+seekTo(снапшот)+play с сбросом ioRetryCount/stall-счётчиков, оверлей Нет сети — продолжится автоматически (VK-стиль), ClipPlayer: при полном обрыве failover-цепочка пропускается, watcher сети перезапускает источник с позиции
 ## 2026-12-23 16:27 MSK #CMT-FULL
 - развёрнутые комментарии/ответы по VK-модели: темы обсуждений — дефолт expanded=true (порог 200→1000), уведомления — сняты maxLines/ellipsis (текст/ответ/bubble), bubble-текст клип/видео всегда полным блоком под превью, push — текст комментария целиком (bubbleText→replyText без take, BigTextStyle, BigPicture-guard), legacy-парсер и плашка «Ответ отправлен» без take(80), админ-диалог ответа без maxLines=6
 ## 2026-12-23 14:53 MSK #CTRL-GREEN
