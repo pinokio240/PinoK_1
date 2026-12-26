@@ -2087,7 +2087,7 @@ fun VideoPlayerScreen(
                                         AppLog.w(TAG, "#NET-GRACE: video retry $attempt/2 failed: ${e.message}")
                                     }
                                 }
-                            } else if (!app.networkObserver.isOnline()) { // #NET-RESUME: сеть недоступна — ждём восстановления вместо тупика
+                            } else if (app?.networkObserver?.isOnline() == false) { // #NET-RESUME: сеть недоступна — ждём восстановления вместо тупика
                                 waitingForNetwork = true
                                 playerError = null
                             } else {
